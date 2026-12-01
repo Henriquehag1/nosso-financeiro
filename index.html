@@ -647,7 +647,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "60";
+const VERSAO = "61";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -2140,7 +2140,9 @@ function abrirCompromisso(m, ehAgora){
     const fat=[]; let somaF=0;
     cartoesVisiveis().forEach(c=>{
       const f=fatura(c.nome,m);
-      const v=f.pago ? f.aposPago : f.total;
+      /* v61: fatura em aberto mostra o que falta de verdade (documento conferido
+         menos o que ja foi antecipado), nao a projecao cheia */
+      const v=f.pago ? f.aposPago : aPagarFatura(c.nome,m);
       if(v>0){ somaF+=v;
         fat.push(linha("Fatura "+c.nome,
           f.pago ? "fatura marcada como paga, mas entrou lançamento depois"
@@ -2838,10 +2840,16 @@ function abrirLista(qual){
       detalhe:c._par?rotuloPar(c):rotulo(c.frente), par:c._junta?c._par.id:null}));
     cartoesVisiveis().forEach(cd=>{
       const f=fatura(cd.nome,mes);
+      /* v61: em aberto vale o que falta de verdade (documento conferido menos
+         antecipado). Antecipada por inteiro aparece com zero a pagar. */
+      const falta = f.pago ? null : aPagarFatura(cd.nome,mes);
+      const antec = !f.pago && f.total>0 && falta<=0.005;
       if(f.total>0 || f.parcelaId) itens.push({k:"f",id:f.parcelaId,cartao:cd.nome,mes:mes,nome:"Fatura "+cd.nome,
-        dia:cd.dia_venc,valor:f.total,pago:f.pago && f.aposPago===0,frente:cd.frente,
+        dia:cd.dia_venc,valor:f.pago?f.total:falta,pago:f.pago && f.aposPago===0,frente:cd.frente,
         detalhe: (f.pago && f.aposPago!==0)
           ? "fatura paga, mas entrou "+brl(f.aposPago)+" depois de marcada"
+          : antec ? "já quitada por pagamento adiantado, nada a pagar"
+          : (falta < f.total-0.005) ? "falta "+brl(falta)+" de "+brl(f.total)+" (já adiantado ou conferido)"
           : "parcelas "+brl0(f.parcelas)+" mais assinaturas "+brl0(f.assinaturas)});
     });
     const falta=itens.filter(i=>!i.pago).sort((a,b)=>a.dia-b.dia);

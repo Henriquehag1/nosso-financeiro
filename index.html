@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Financeiro">
 <meta name="theme-color" content="#151513">
-<title>Nosso Financeiro</title>
+<title>Meu Financeiro</title>
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
@@ -255,7 +255,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
 <section id="login">
   <div class="wrap" style="padding:0">
     <img class="marca" src="icon-192.png" alt="">
-    <h1>Nosso Financeiro</h1>
+    <h1>Meu Financeiro</h1>
     <p class="sub">Entre com o seu e-mail e senha.</p>
     <div id="loginMsg"></div>
     <form id="loginForm" method="post" action="#">
@@ -278,7 +278,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
   <div class="wrap">
     <header>
       <div class="hrow">
-        <h1>Nosso Financeiro</h1>
+        <h1>Meu Financeiro</h1>
         <button class="who" id="btnSair">sair</button>
       </div>
       <div class="lentes" id="lentes"></div>
@@ -647,14 +647,17 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "61";
+const VERSAO = "62";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
 
+/* v62 (01/12/2026): o financeiro passou a ser so do Henrique. A confeitaria
+   saiu das lentes e da escolha no lancamento; os lancamentos antigos dela
+   continuam gravados como registro e aparecem na lente Tudo. */
 const FRENTES = [
-  {id:"tudo", nome:"Tudo"}, {id:"casa", nome:"Casal"},
-  {id:"consultorio", nome:"Consultório"}, {id:"confeitaria", nome:"Confeitaria"}
+  {id:"tudo", nome:"Tudo"}, {id:"casa", nome:"Pessoal"},
+  {id:"consultorio", nome:"Consultório"}
 ];
 const FORMAS = [
   {id:"pix",nome:"Pix"},{id:"cartao",nome:"Cartão"},{id:"debito",nome:"Débito"},
@@ -707,7 +710,7 @@ function somaMeses(iso,k){
 function mesRef(d){ d=d||new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-01"; }
 function hojeISO(){ const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
 function nomeMes(iso){ const [a,m]=iso.split("-"); return ["jan","fev","mar","abr","mai","jun","jul","ago","set","out","nov","dez"][+m-1]+"/"+a.slice(2); }
-function rotulo(f){ return f==="casa"?"casal":f==="consultorio"?"consultório":"confeitaria"; }
+function rotulo(f){ return f==="casa"?"pessoal":f==="consultorio"?"consultório":"confeitaria (histórico)"; }
 function nomeCat(c){ return c ? (c.filho ? c.pai+" · "+c.filho : c.pai) : "Sem categoria"; }
 /* categoria e frente juntas, sem repetir quando a categoria ja diz a frente ("Mercado · casal") */
 function catEFrente(c, frente){ const n=nomeCat(c), r=rotulo(frente);
@@ -1690,7 +1693,7 @@ function reservasCaixa(){
   const guarda = lente, res = {};
   calculandoReserva = true;
   try{
-    ["consultorio","confeitaria"].forEach(f=>{
+    ["consultorio"].forEach(f=>{
       lente = f;
       const r = resumo();
       const precisa = r.compromissoDoMes(mesSeguinte(r.mes));
@@ -1979,12 +1982,12 @@ function pintar(){
     <div class="card full abre" data-p="fixos">
       <div class="k">CUSTO FIXO DO M\u00caS</div>
       <div class="v sm">${brl(r.custoFixo)}</div>
-      <div class="n">${lente==="casa"?"tudo que se repete no casal: moradia, carro, seguros e assinaturas":lente==="consultorio"?"tudo que se repete no consult\u00f3rio: salas, contador, sistemas e assinaturas":lente==="confeitaria"?"tudo que se repete na confeitaria: ateli\u00ea, funcion\u00e1ria, contador e assinaturas":"tudo que se repete: moradia, consult\u00f3rio, confeitaria e assinaturas"}</div></div>
+      <div class="n">${lente==="casa"?"tudo que se repete na sua vida pessoal: moradia, carro, seguros e assinaturas":lente==="consultorio"?"tudo que se repete no consult\u00f3rio: salas, contador, sistemas e assinaturas":lente==="confeitaria"?"tudo que se repete na confeitaria: ateli\u00ea, funcion\u00e1ria, contador e assinaturas":"tudo que se repete: moradia, consult\u00f3rio e assinaturas"}</div></div>
 
     ${(function(){
       saudeMes=null; entrouMes=null;       /* as folhas sempre abrem no mes corrente */
       const sd=saudeDoMes(mesAtual);
-      const nome = lente==="tudo" ? "DE TUDO" : "D"+(lente==="casa"?"O CASAL":lente==="consultorio"?"O CONSULT\u00d3RIO":"A CONFEITARIA");
+      const nome = lente==="tudo" ? "DE TUDO" : (lente==="casa"?"PESSOAL":lente==="consultorio"?"DO CONSULT\u00d3RIO":"DA CONFEITARIA");
       const cor = sd.operacional>0 ? "good" : sd.operacional<0 ? "bad" : "";
       return `<div class="card full abre" data-p="saude">
         <div class="k">SA\u00daDE ${nome} EM ${nomeMes(mesAtual).toUpperCase()}</div>
@@ -2022,7 +2025,7 @@ function pintar(){
   pintarGrafCompromisso(r);
   pintarGrafFluxo();
   pintarExtrato();
-  $("#rodape").textContent = (eu&&eu.papel==="dono"?"Você vê as três frentes.":"Você vê o casal e a confeitaria.")
+  $("#rodape").textContent = "Financeiro só seu: pessoal e consultório. A confeitaria antiga fica só como registro na lente Tudo."
     +" Cards com seta abrem a lista. Versão "+VERSAO+".";
   const bf=$("#btnFecharMes");
   if(bf) bf.classList.toggle("hide", !emFechamento);
@@ -2399,13 +2402,12 @@ function abrirLista(qual){
       + "e um recebimento entra no dia em que cai, saindo de \"ainda vai cair\". "
       + "Compra no cartão não sai da conta na hora, sai quando a fatura é paga."
       + (resTot>0 && lente==="tudo"
-          ? "<br><br><b>Nem todo esse dinheiro \u00e9 do casal.</b> A confeitaria n\u00e3o tem conta pr\u00f3pria e o "
-            + "consult\u00f3rio tem menos do que precisa, ent\u00e3o o dinheiro das duas dorme no CDB. "
-            + "Do total, <b>"+brl(resFr.consultorio||0)+"</b> cobrem o consult\u00f3rio e <b>"
-            + brl(resFr.confeitaria||0)+"</b> cobrem a confeitaria no m\u00eas que vem. "
+          ? "<br><br><b>Nem todo esse dinheiro \u00e9 livre.</b> O consult\u00f3rio tem menos do que precisa "
+            + "na conta dele, ent\u00e3o parte do CDB fica guardada para ele. "
+            + "Do total, <b>"+brl(resFr.consultorio||0)+"</b> cobrem o consult\u00f3rio no m\u00eas que vem. "
             + "Tirando a conta pr\u00f3pria do consult\u00f3rio e essas reservas, sobram <b>"
             + brl(emCaixa.filter(x=>x.frente==="casa").reduce((a,x)=>a+ +x.valor,0) - resTot)
-            + "</b> realmente livres para o casal. "
+            + "</b> realmente livres para voc\u00ea. "
             + "Esse reparte \u00e9 calculado, nunca digitado: o saldo continua sendo um n\u00famero s\u00f3, o do banco."
           : "")
       + (Math.abs(difRec) > 0.02
@@ -2445,7 +2447,7 @@ function abrirLista(qual){
     const meses=mesesEntrou();
     if(!entrouMes || !meses.includes(entrouMes)) entrouMes=mesRef();
     const m=entrouMes, fimM=mesSeguinte(m), hj=hojeISO();
-    const nomeF = lente==="tudo" ? "" : " "+(lente==="casa"?"no casal":lente==="consultorio"?"no consultório":"na confeitaria");
+    const nomeF = lente==="tudo" ? "" : " "+(lente==="casa"?"no pessoal":lente==="consultorio"?"no consultório":"na confeitaria");
     const chipsMeses = meses.length>1
       ? '<div class="chips" id="entrouMeses" style="margin:0 0 14px">'
         + meses.slice(-12).map(x=>'<button class="chip'+(x===m?" on":"")+'" data-em="'+x+'">'
@@ -2546,7 +2548,7 @@ function abrirLista(qual){
   /* ---------- saude do mes, entrou contra custou ---------- */
   if(qual==="saude"){
     const nomeF = lente==="tudo" ? "de tudo junto"
-      : (lente==="casa"?"do casal":lente==="consultorio"?"do consultório":"da confeitaria");
+      : (lente==="casa"?"pessoal":lente==="consultorio"?"do consultório":"da confeitaria");
     const meses=mesesSaude();
     if(!saudeMes || !meses.includes(saudeMes)) saudeMes=mesRef();
     const mes=saudeMes;                       /* o mes que a folha esta mostrando */
@@ -4053,7 +4055,7 @@ function frentesPermitidas(c){
 function frenteDoLancamento(){
   if(lente!=="tudo") return lente;
   const pode = f => f!=="consultorio" || (eu && eu.papel==="dono");
-  if(form.frenteFiltro && pode(form.frenteFiltro)) return form.frenteFiltro;
+  if(form.frenteFiltro && form.frenteFiltro!=="confeitaria" && pode(form.frenteFiltro)) return form.frenteFiltro;
   return "casa";
 }
 function catsVisiveis(){
@@ -4178,7 +4180,7 @@ function abrirFolha(evId){
   }else{
     editandoParcelado=false;
     let ff=null; try{ ff=localStorage.getItem(LS_FRENTE)||null; }catch(e){}
-    if(ff!=="casa"&&ff!=="consultorio"&&ff!=="confeitaria") ff=null;
+    if(ff!=="casa"&&ff!=="consultorio") ff=null;
     if(ff==="consultorio" && !(eu&&eu.papel==="dono")) ff=null;
     form={id:null,tipo:"gasto",catId:null,frente:null,forma:"pix",cartao:null,parcelas:1,frenteFiltro:ff};
     $("#sheetTitulo").textContent="Novo lançamento";

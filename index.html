@@ -647,7 +647,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "62";
+const VERSAO = "63";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -1103,6 +1103,30 @@ function aPagarFatura(nomeCartao, mes){
   if(cf) v += (+cf.valor_real - faturaCheia(nomeCartao, mes).total);
   if(p) v -= +(p.antecipado||0);
   return Math.max(0, v);
+}
+/* v63: divida restante de verdade. Antes somava o valor cheio de cada parcela,
+   ignorando o que ja foi pago adiantado e a correcao da fatura conferida;
+   por isso o card mostrava quase o dobro. Agora cada parcela em aberto vale
+   o que de fato falta: valor, mais a diferenca do documento, menos o
+   adiantado (nunca abaixo de zero; sobra de adiantamento cobre as compras
+   avulsas daquela mesma fatura, igual ao "falta pagar"). */
+function restanteCartao(nomeCartao, lista){
+  const cd = (dados.cartoes||[]).find(x=>x.nome===nomeCartao);
+  const dono = cd ? cd.frente : "casa";
+  const ajusta = (lente==="tudo" || lente===dono);
+  const ps = (lista||dados.parcelas||[]).filter(p=>p.cartao===nomeCartao && !p.pago)
+              .slice().sort((a,b)=>String(a.mes_ref).localeCompare(String(b.mes_ref)));
+  let total = 0;
+  ps.forEach(p=>{
+    let v = +p.valor;
+    if(ajusta){
+      const cf = (dados.conferidas||[]).find(x=>x.cartao===nomeCartao && x.mes_ref===p.mes_ref);
+      if(cf) v = Math.max(0, v + (+cf.valor_real - faturaCheia(nomeCartao, p.mes_ref).total));
+      v -= +(p.antecipado||0);
+    }
+    total += Math.max(0, v);
+  });
+  return +total.toFixed(2);
 }
 /* Debito automatico: no dia do vencimento a fatura sai sozinha da conta que o
    Henrique usa para abastecer aquele cartao. Sem isso o app so sabia que a
@@ -1723,7 +1747,7 @@ function resumo(){
   /* conta que ainda nao comecou, ou que ja acabou, nao entra no custo fixo do mes */
   const custoFixo = contas.filter(c=>vigente(c,mes)).reduce((a,c)=>a+custoMensal(c),0);
   const parc=filtra(dados.parcelas);
-  const divida = parc.filter(p=>!p.pago).reduce((a,p)=>a+ +p.valor,0);
+  const divida = [...new Set(parc.filter(p=>!p.pago).map(p=>p.cartao))].reduce((a,n)=>a+restanteCartao(n, parc),0);
   const faturaMes = parc.filter(p=>p.mes_ref===mes).reduce((a,p)=>a+ +p.valor,0);
   const faturaAberta = parc.filter(p=>p.mes_ref===mes&&!p.pago).reduce((a,p)=>a+ +p.valor,0);
   const proxMes = mesSeguinte(mes);
@@ -3186,7 +3210,7 @@ function pintarCartoes(){
     $("#cdMeses").querySelectorAll("[data-cm]").forEach(b=>b.onclick=()=>{ cdMes=b.dataset.cm; pintarCartoes(); });
   })();
   const cds=cartoesVisiveis();
-  const totalRest=cds.reduce((a,c)=>a+dados.parcelas.filter(p=>p.cartao===c.nome&&!p.pago).reduce((x,p)=>x+ +p.valor,0),0);
+  const totalRest=cds.reduce((a,c)=>a+restanteCartao(c.nome),0);
   const totalFat=cds.reduce((a,c)=>{ const f=fatura(c.nome,mes); return a+(f.pago?0:f.total); },0);
   $("#cdResumo").innerHTML = (mes===hojeMes
       ? "Faltam <b>"+brl(totalFat)+"</b> em faturas neste mês. "
@@ -3196,7 +3220,7 @@ function pintarCartoes(){
   $("#cdLista").innerHTML = cds.map(c=>{
     const f=fatura(c.nome,mes);
     const compras=comprasNoMes(c.nome,mes);
-    const restante=dados.parcelas.filter(p=>p.cartao===c.nome&&!p.pago).reduce((a,p)=>a+ +p.valor,0);
+    const restante=restanteCartao(c.nome);
     const aberto = cartaoAberto===c.nome;
     const futuros=dados.parcelas.filter(p=>p.cartao===c.nome && p.mes_ref>mes && +p.valor>0);
     const maior=Math.max(1,...futuros.map(p=>+p.valor));

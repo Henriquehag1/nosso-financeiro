@@ -526,7 +526,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
     <div class="handle"></div>
     <h3 id="tetoTitulo">Teto do mês</h3>
     <p style="color:var(--ink2);font-size:14px;margin:0 0 12px">
-      Quanto vocês querem, no máximo, gastar por mês nesta categoria. Serve para o que varia, tipo mercado e comer fora. O que é fixo já tem valor conhecido e não precisa de teto. Compra parcelada conta inteira no mês em que foi feita.</p>
+      Quanto você quer, no máximo, gastar por mês nesta categoria. Serve para o que varia, tipo mercado e comer fora. O que é fixo já tem valor conhecido e não precisa de teto. Compra parcelada conta inteira no mês em que foi feita.</p>
     <div class="lbl" style="margin-top:0">Teto por mês</div>
     <input class="inp" id="tetoValor" inputmode="decimal" placeholder="0,00">
     <div id="tetoMsg"></div>
@@ -647,7 +647,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "63";
+const VERSAO = "64";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -869,6 +869,20 @@ function janelaInicio(){
   const d=new Date(); d.setMonth(d.getMonth()-12);
   return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-01";
 }
+/* v64: o banco devolve no maximo 1.000 linhas por pedido, mesmo pedindo 2.000.
+   Com mais de mil lancamentos na janela, os mais antigos ficavam de fora sem
+   aviso (em dez/26 a tela so enxergava de 26/08 em diante). Agora busca em
+   paginas ate acabar. */
+async function carregarEventos(){
+  const base="evento?select=id,data,valor,tipo,frente,descricao,forma,cartao,categoria_id,origem,obs,criado_por,parcelas,parcela_num,grupo,criado_em,baixado_em,baixa_conta_id,baixa_receber_id&data=gte."+janelaInicio()+"&order=data.desc,criado_em.desc,id.desc";
+  const tudo=[], vistos=new Set();
+  for(let pg=0; pg<20; pg++){
+    const lote = await rest(base+"&limit=1000&offset="+(pg*1000)) || [];
+    lote.forEach(e=>{ if(!vistos.has(e.id)){ vistos.add(e.id); tudo.push(e); } });
+    if(lote.length<1000) break;
+  }
+  return tudo;
+}
 async function carregar(){
   const mes = mesRef();
   try{
@@ -878,7 +892,7 @@ async function carregar(){
       rest("conta_fixa?select=id,descricao,valor,dia,frente,cartao,periodicidade,mes_venc,varia,inicio,fim,par_id&ativo=is.true&order=dia.asc"),
       rest("parcela_futura?select=id,cartao,mes_ref,valor,frente,pago,pago_em,valor_pago,pago_conta_id,antecipado&order=mes_ref.asc"),
       rest("conta_saldo?select=id,nome,frente,tipo,valor,atualizado_em,conferido_em&order=valor.desc"),
-      rest("evento?select=id,data,valor,tipo,frente,descricao,forma,cartao,categoria_id,origem,obs,criado_por,parcelas,parcela_num,grupo,criado_em,baixado_em,baixa_conta_id,baixa_receber_id&data=gte."+janelaInicio()+"&order=data.desc,criado_em.desc&limit=2000"),
+      carregarEventos(),
       rest("pagamento_conta?select=conta_fixa_id,mes_ref,valor,pago_conta_id&mes_ref=gte."+mes+"&mes_ref=lt."+mesSeguinte(mes)),
       /* conta do mes que vem paga adiantado nao pode aparecer como a pagar */
       rest("pagamento_conta?select=conta_fixa_id,mes_ref&mes_ref=gte."+mesSeguinte(mes)+"&mes_ref=lt."+mesSeguinte(mesSeguinte(mesSeguinte(mes)))).catch(()=>[]),
@@ -1104,29 +1118,28 @@ function aPagarFatura(nomeCartao, mes){
   if(p) v -= +(p.antecipado||0);
   return Math.max(0, v);
 }
-/* v63: divida restante de verdade. Antes somava o valor cheio de cada parcela,
-   ignorando o que ja foi pago adiantado e a correcao da fatura conferida;
-   por isso o card mostrava quase o dobro. Agora cada parcela em aberto vale
-   o que de fato falta: valor, mais a diferenca do documento, menos o
-   adiantado (nunca abaixo de zero; sobra de adiantamento cobre as compras
-   avulsas daquela mesma fatura, igual ao "falta pagar"). */
+/* v64: divida restante de verdade, a mesma conta do "falta pagar".
+   Fatura deste mes e do proximo: o que falta de fato (documento quando foi
+   conferida, menos o adiantado; ja inclui assinaturas e compras a vista).
+   Meses seguintes, ou antigos em aberto: a parcela menos o que foi adiantado.
+   Antes somava a parcela cheia e as compras por fora, e contava de novo o que
+   ja tinha sido pago adiantado. */
 function restanteCartao(nomeCartao, lista){
+  const mes=mesRef(), prox=mesSeguinte(mes);
   const cd = (dados.cartoes||[]).find(x=>x.nome===nomeCartao);
   const dono = cd ? cd.frente : "casa";
   const ajusta = (lente==="tudo" || lente===dono);
-  const ps = (lista||dados.parcelas||[]).filter(p=>p.cartao===nomeCartao && !p.pago)
-              .slice().sort((a,b)=>String(a.mes_ref).localeCompare(String(b.mes_ref)));
-  let total = 0;
-  ps.forEach(p=>{
-    let v = +p.valor;
-    if(ajusta){
-      const cf = (dados.conferidas||[]).find(x=>x.cartao===nomeCartao && x.mes_ref===p.mes_ref);
-      if(cf) v = Math.max(0, v + (+cf.valor_real - faturaCheia(nomeCartao, p.mes_ref).total));
-      v -= +(p.antecipado||0);
-    }
-    total += Math.max(0, v);
+  let total = aPagarFatura(nomeCartao, mes) + aPagarFatura(nomeCartao, prox);
+  (lista||dados.parcelas||[]).forEach(p=>{
+    if(p.cartao!==nomeCartao || p.pago || p.mes_ref===mes || p.mes_ref===prox) return;
+    total += Math.max(0, +p.valor - (ajusta ? +(p.antecipado||0) : 0));
   });
   return +total.toFixed(2);
+}
+/* O que falta sair da conta para quitar a fatura inteira, sem a lente. */
+function aPagarCheia(nomeCartao, mes){
+  const l=lente; lente="tudo";
+  try{ return +aPagarFatura(nomeCartao, mes).toFixed(2); } finally{ lente=l; }
 }
 /* Debito automatico: no dia do vencimento a fatura sai sozinha da conta que o
    Henrique usa para abastecer aquele cartao. Sem isso o app so sabia que a
@@ -1183,7 +1196,7 @@ async function conciliarCaixa(){
   if(conciliando) return 0;
   const hoje=hojeISO();
   conciliando=true;
-  /* busca direto no banco: a lista da tela carrega so 12 meses e 2000 linhas,
+  /* busca direto no banco: a lista da tela carrega so 12 meses,
      e um pendente fora dessa janela ficaria preso para sempre */
   let pend=[];
   try{
@@ -1712,7 +1725,7 @@ let _resCache = null, _resChave = "";
 function reservasCaixa(){
   if(calculandoReserva) return {};
   const chave = (dados.saldos||[]).map(s=>s.id+":"+s.valor).join(",")
-              + "|" + mesRef() + "|" + (dados.parcelas||[]).length;
+              + "|" + mesRef() + "|" + (dados.parcelas||[]).length + "|" + (dados.eventos||[]).length;
   if(_resCache && _resChave===chave) return _resCache;
   const guarda = lente, res = {};
   calculandoReserva = true;
@@ -1720,8 +1733,12 @@ function reservasCaixa(){
     ["consultorio"].forEach(f=>{
       lente = f;
       const r = resumo();
-      const precisa = r.compromissoDoMes(mesSeguinte(r.mes));
-      res[f] = Math.max(0, +(precisa - r.caixa).toFixed(2));
+      /* v64: a frente se cobre com o que tem em conta MAIS o que ja esta
+         datado para cair ate o fim do mes que vem (maquininha ja vendida).
+         Antes so contava a conta, e o consultorio parecia descoberto com
+         dezenas de milhares a receber. */
+      const precisa = r.faltaTotal + r.compromissoProx;
+      res[f] = Math.max(0, +(precisa - r.caixa - r.entraAteProx).toFixed(2));
     });
   }catch(e){ }
   finally{ lente = guarda; calculandoReserva = false; }
@@ -1747,7 +1764,7 @@ function resumo(){
   /* conta que ainda nao comecou, ou que ja acabou, nao entra no custo fixo do mes */
   const custoFixo = contas.filter(c=>vigente(c,mes)).reduce((a,c)=>a+custoMensal(c),0);
   const parc=filtra(dados.parcelas);
-  const divida = [...new Set(parc.filter(p=>!p.pago).map(p=>p.cartao))].reduce((a,n)=>a+restanteCartao(n, parc),0);
+  const divida = [...new Set(cartoesVisiveis().map(c=>c.nome).concat(parc.filter(p=>!p.pago).map(p=>p.cartao)))].reduce((a,n)=>a+restanteCartao(n, parc),0);
   const faturaMes = parc.filter(p=>p.mes_ref===mes).reduce((a,p)=>a+ +p.valor,0);
   const faturaAberta = parc.filter(p=>p.mes_ref===mes&&!p.pago).reduce((a,p)=>a+ +p.valor,0);
   const proxMes = mesSeguinte(mes);
@@ -1795,10 +1812,17 @@ function resumo(){
   const evsFiltrados = filtra(dados.eventos);
   const compromissoDoMes = (m)=>{
     const fim = mesSeguinte(m);
-    const fixas = contas.filter(c=>cobraNesteMes(c,m)).reduce((a,c)=>a+ +c.valor,0);
-    const parcelas = parc.filter(p=>p.mes_ref===m && !p.pago).reduce((a,p)=>a+ +p.valor,0);
-    /* compras avulsas ja lancadas que caem na fatura daquele mes */
-    const avulsas = cartoesVisiveis().reduce((a,c)=>a+comprasNoMes(c.nome,m),0);
+    /* v64: cartao entra pelo que falta pagar da fatura (documento, menos o
+       adiantado), igual ao "caixa aguenta". Antes entrava a parcela cheia, e
+       o que ja tinha sido pago adiantado contava como se ainda fosse sair.
+       A fatura ja traz as assinaturas e as compras a vista daquele cartao,
+       entao as contas fixas que vao no cartao saem da soma de cima. */
+    const vis = cartoesVisiveis().map(c=>c.nome);
+    const fixas = contas.filter(c=>cobraNesteMes(c,m) && !(c.cartao && vis.includes(c.cartao))
+                                  && !(!c.cartao && m>mes && pagoAdiantado(c,m)))
+                        .reduce((a,c)=>a+ +c.valor,0);
+    const parcelas = vis.reduce((a,n)=>a+aPagarFatura(n,m),0);
+    const avulsas = 0;
     /* parcelado fora do cartao (boleto, carne, pix agendado) nao passa por
        parcela_futura, entao precisa entrar aqui ou some da projecao inteira */
     const foraDoCartao = evsFiltrados.filter(e=>e.forma!=="cartao" && e.data>=m && e.data<fim)
@@ -1848,7 +1872,7 @@ function resumo(){
       && e.data>hojeISO() && e.data<mesSeguinte(proxMes)).reduce((a,e)=>a+ +e.valor,0);
   const meses = folego.meses;
   const compromissoProx = compromissoDoMes(proxMes);
-  return {entraAteProx,faturasAbertas,avulsasAbertas,caixa,caixaBruto,reservado,receber,custoFixo,divida:divida+avulsasAbertas,faturaMes,faturaAberta,faturaProx,proxMes,gastoMes,gastoAteHoje,gastoAgendado,gastoParcelaVelha,entradaMes,entradaAteHoje,entradaAgendada,
+  return {entraAteProx,faturasAbertas,avulsasAbertas,caixa,caixaBruto,reservado,receber,custoFixo,divida:divida,faturaMes,faturaAberta,faturaProx,proxMes,gastoMes,gastoAteHoje,gastoAgendado,gastoParcelaVelha,entradaMes,entradaAteHoje,entradaAgendada,
           faltaBanco,faltaFaturas,faltaTotal,doBanco,noCartao,meses,folego,folegoComReceber,
           compromissoMedio,compromissoProx,pagosIds,compromissoDoMes,saldos,contas,parc,mes};
 }
@@ -1947,12 +1971,12 @@ function pintar(){
       <div class="v ${r.caixa>0?"good":"bad"}">${brl(r.caixa)}</div>
       <div class="n">${(function(){
         const rv = (lente!=="casa" && lente!=="tudo") ? (reservasCaixa()[lente]||0) : 0;
-        if(rv>0) return "esta frente n\u00e3o tem caixa pr\u00f3prio que baste, ent\u00e3o o casal separa <b>"
+        if(rv>0) return "esta frente n\u00e3o tem caixa pr\u00f3prio que baste, ent\u00e3o o seu caixa pessoal separa <b>"
           + brl(rv)+"</b> para o que ela precisa em "+nomeMes(mesSeguinte(mesRef()))
           + (r.caixaBruto>0 ? ", al\u00e9m dos "+brl(r.caixaBruto)+" que ela tem em conta" : "");
         return (r.receber>0? "mais "+brl(r.receber)+" a receber" : "nada a receber registrado")
           + (r.reservado>0 ? " \u00b7 j\u00e1 descontados "+brl(r.reservado)
-               +" reservados para consult\u00f3rio e confeitaria" : "");
+               +" reservados para o consult\u00f3rio" : "");
       })()}</div></div>
 
     <div class="card full abre" data-p="contas">
@@ -1979,9 +2003,9 @@ function pintar(){
         (fx.semCaixa||(lente!=="casa"&&lente!=="tudo"&&(reservasCaixa()[lente]||0)>0)) ? "\u2014"
         : fx.acabou ? fx.meses.toFixed(1).replace(".",",")+" meses" : "mais de "+Math.floor(fx.meses)+" meses"}</div>
       <div class="n">${ fx.semCaixa || (lente!=="casa" && lente!=="tudo" && (reservasCaixa()[lente]||0)>0)
-        ? "esta frente \u00e9 coberta pelo caixa do casal. J\u00e1 est\u00e3o <b>"
+        ? "esta frente \u00e9 coberta pelo seu caixa pessoal. J\u00e1 est\u00e3o <b>"
           + brl(reservasCaixa()[lente]||0)+"</b> separados para o que ela precisa no m\u00eas que vem, "
-          + "e esse valor sai da conta do casal, n\u00e3o some. O f\u00f4lego de verdade se l\u00ea em <b>Tudo</b>."
+          + "e esse valor sai da sua conta pessoal, n\u00e3o some. O f\u00f4lego de verdade se l\u00ea em <b>Tudo</b>."
         :
         "com o caixa de hoje e o que j\u00e1 est\u00e1 datado para cair, <b>sem nenhuma venda nova</b>: "
         + (fx.acabou
@@ -2726,15 +2750,15 @@ function abrirLista(qual){
     if(fx.semCaixa || coberta){
       const rv = reservasCaixa()[lente]||0;
       $("#slNota").innerHTML= coberta
-        ? "Esta frente n\u00e3o se paga sozinha com o que tem em conta, ent\u00e3o quem cobre \u00e9 o caixa do casal."
+        ? "Esta frente n\u00e3o se paga sozinha com o que tem em conta, ent\u00e3o quem cobre \u00e9 o seu caixa pessoal."
           + "<br><br>O app separa <b>"+brl(rv)+"</b> para o que ela precisa no m\u00eas que vem, e desconta esse "
-          + "valor do dinheiro do casal. Ningu\u00e9m precisa transferir nada: o dinheiro continua no mesmo banco, "
+          + "valor do seu dinheiro pessoal. Ningu\u00e9m precisa transferir nada: o dinheiro continua no mesmo banco, "
           + "o que muda \u00e9 de quem ele \u00e9."
-          + "<br><br>Por isso n\u00e3o existe \"quanto esta frente aguenta\": ela aguenta enquanto o casal aguentar. "
+          + "<br><br>Por isso n\u00e3o existe \"quanto esta frente aguenta\": ela aguenta enquanto o seu caixa pessoal aguentar. "
           + "O n\u00famero que vale se l\u00ea na lente <b>Tudo</b>. Para saber se ela vai bem, o card certo \u00e9 o de "
           + "<b>sa\u00fade do m\u00eas</b>, que compara o que entra com o que custa sem depender de saldo."
         : "Esta frente n\u00e3o tem conta banc\u00e1ria pr\u00f3pria cadastrada: "
-        + "o dinheiro dela entra e sai pelas contas do casal. Sem caixa pr\u00f3prio, "
+        + "o dinheiro dela entra e sai pelas suas contas pessoais. Sem caixa pr\u00f3prio, "
         + "\"at\u00e9 quando aguenta\" n\u00e3o significa nada aqui."
         + "<br><br>Para ver o f\u00f4lego de verdade, troque a lente para <b>Tudo</b>. "
         + "Para ver como esta frente vai indo, abra o card de <b>sa\u00fade do m\u00eas</b>, "
@@ -3063,7 +3087,8 @@ async function marcarFatura(nomeCartao, mes, el){
   if(el) el.classList.toggle("on");
   try{
     if(vaiPagar){
-      const valor = +(faturaCheia(nomeCartao, mes).total).toFixed(2);
+      /* v64: sai da conta o que falta (documento menos adiantado), nao a projecao cheia */
+      const valor = aPagarCheia(nomeCartao, mes);
       const conta = contaPadrao(frente, "pagar", valor);
       const quando = new Date().toISOString();
       const campos = {pago:true, pago_em:quando, valor_pago:valor,
@@ -3241,7 +3266,7 @@ function pintarCartoes(){
         <div class="row"><div class="mid"><div class="t" style="font-size:14px">Assinaturas neste cartão</div>
           <div class="s">${f.itensAssin.length? f.itensAssin.map(i=>i.descricao.replace("Assinatura ","")).join(", ") : "nenhuma"}</div></div>
           <div class="amt" style="font-size:14px">${brl(f.assinaturas)}</div></div>
-        <div class="row tap" data-fech="${c.nome}"><div class="mid"><div class="t" style="font-size:14px">Compras que vocês lançaram</div>
+        <div class="row tap" data-fech="${c.nome}"><div class="mid"><div class="t" style="font-size:14px">Compras lançadas</div>
           <div class="s">${c.dia_fechamento
              ? "compra até o dia "+c.dia_fechamento+" cai nesta fatura; depois disso, na próxima. Toque para corrigir o fechamento"
              : "sem dia de fechamento cadastrado, toque para informar"}</div></div>
@@ -3368,7 +3393,10 @@ async function conferirSistema(){
   const contasRec=(dados.saldos||[]).filter(s=>s.tipo==="a_receber");
   let recOk=true;
   contasRec.forEach(rc=>{
-    const esperado=(dados.eventos||[]).filter(e=>e.tipo==="entrada" && e.forma!=="cartao"
+    /* v64: so a maquininha mora no "a receber". Pix ou transferencia com data
+       futura (um plantao a receber, por exemplo) nao passa por essa conta, e
+       contar aqui dava alarme falso. */
+    const esperado=(dados.eventos||[]).filter(e=>e.tipo==="entrada" && e.forma==="maquininha"
                        && e.frente===rc.frente && e.data>hoje)
                      .reduce((a,e)=>a+ +e.valor,0);
     const dif=+((+rc.valor)-esperado).toFixed(2);
@@ -3426,20 +3454,20 @@ async function conferirSistema(){
   if(rt>0){
     /* quem cobre e o caixa do casal, nao o total: o consultorio ja tem conta propria */
     const guardaL=lente; lente="casa"; const rc=resumo(); lente=guardaL;
-    if(rt > rc.caixaBruto) alerta("A reserva das frentes n\u00e3o cabe no caixa do casal",
-      "consult\u00f3rio e confeitaria precisam de "+brl(rt)+" no m\u00eas que vem e o casal tem "
+    if(rt > rc.caixaBruto) alerta("A reserva do consult\u00f3rio n\u00e3o cabe no seu caixa pessoal",
+      "o consult\u00f3rio precisa de "+brl(rt)+" at\u00e9 o m\u00eas que vem e o caixa pessoal tem "
       +brl(rc.caixaBruto)+". Falta "+brl(rt-rc.caixaBruto));
-    else ok("Reserva das frentes cabe no caixa do casal",
-      brl(rt)+" separados, "+brl(rc.caixaBruto-rt)+" livres para o casal");
+    else ok("Reserva do consult\u00f3rio cabe no seu caixa pessoal",
+      brl(rt)+" separados, "+brl(rc.caixaBruto-rt)+" livres para voc\u00ea");
   }
 
   /* 9. aditividade das lentes */
   const guarda=lente; let soma=0;
   ["casa","consultorio","confeitaria"].forEach(f=>{ lente=f; soma+=resumo().faltaTotal; });
   lente="tudo"; const total=resumo().faltaTotal; lente=guarda;
-  if(Math.abs(soma-total)>0.02) alerta("As três frentes não somam o total",
-    "casal mais consultório mais confeitaria dá "+brl(soma)+", e tudo junto dá "+brl(total));
-  else ok("As três frentes somam o total", "casal, consultório e confeitaria fecham em "+brl(total));
+  if(Math.abs(soma-total)>0.02) alerta("As frentes não somam o total",
+    "pessoal mais consultório mais o resto da confeitaria dá "+brl(soma)+", e tudo junto dá "+brl(total));
+  else ok("As frentes somam o total", "pessoal, consultório e o resto da confeitaria fecham em "+brl(total));
 
   return achados;
 }
@@ -3542,12 +3570,15 @@ $("#cfSalvar").onclick=async()=>{
     const pf=dados.parcelas.find(x=>x.cartao===confCartao && x.mes_ref===confMes);
     let acertou=0;
     if(pf && pf.pago){
-      const antes = pf.valor_pago!=null ? +pf.valor_pago : +f.total;
-      acertou = +(v - antes).toFixed(2);
+      /* o que saiu da conta e o total da fatura menos o que foi adiantado */
+      const antec = +(pf.antecipado||0);
+      const antes = pf.valor_pago!=null ? +pf.valor_pago : Math.max(0, +f.total - antec);
+      const novoPago = Math.max(0, +(v - antec).toFixed(2));
+      acertou = +(novoPago - antes).toFixed(2);
       if(Math.abs(acertou) > 0.005){
         if(pf.pago_conta_id) await moverSaldo(pf.pago_conta_id, -acertou);
         await rest("parcela_futura?id=eq."+pf.id,{method:"PATCH",headers:{Prefer:"return=minimal"},
-          body:JSON.stringify({valor_pago:+v.toFixed(2)})});
+          body:JSON.stringify({valor_pago:novoPago})});
       }
     }
     fecharSheet("#sheetConf");
@@ -3760,7 +3791,7 @@ function abrirPagoFatura(nomeCartao, mes){
   abrirFolhaPg({tipo:"fatura", cartao:nomeCartao, mes:mes, id:p?p.id:null,
     titulo:"Fatura "+nomeCartao,
     ajuda:"O valor que o app projeta vem das parcelas, assinaturas e compras lançadas. O banco cobra o que cobra. Escreva aqui o valor da fatura e o caixa acerta sozinho.",
-    valor: (p && p.valor_pago!=null) ? +p.valor_pago : prev,
+    valor: (p && p.valor_pago!=null) ? +p.valor_pago : ((p && p.pago) ? prev : aPagarCheia(nomeCartao,mes)),
     previsto: prev,
     jaDebitado: jaDebitado,
     contaId: (p && p.pago_conta_id) || (contaPadrao(cd?cd.frente:"casa","pagar",prev)||{}).id || null,
@@ -3819,13 +3850,16 @@ $("#pgSalvar").onclick=async()=>{
     if(pagoEd.tipo==="fatura" && v>0){
       try{
         const casal=await meuCasal();
+        /* o total da fatura e o que saiu agora mais o que ja tinha sido adiantado */
+        const pAnt=dados.parcelas.find(x=>x.cartao===pagoEd.cartao && x.mes_ref===pagoEd.mes);
+        const real=+(v + (pAnt ? +(pAnt.antecipado||0) : 0)).toFixed(2);
         await rest("fatura_conferida",{method:"POST",
           headers:{Prefer:"resolution=merge-duplicates,return=minimal"},
           body:JSON.stringify({casal_id:casal, cartao:pagoEd.cartao, mes_ref:pagoEd.mes,
-                               valor_real:v, valor_app:pagoEd.previsto})});
+                               valor_real:real, valor_app:pagoEd.previsto})});
         const cf=(dados.conferidas||[]).find(x=>x.cartao===pagoEd.cartao && x.mes_ref===pagoEd.mes);
-        if(cf){ cf.valor_real=v; cf.valor_app=pagoEd.previsto; }
-        else dados.conferidas.push({cartao:pagoEd.cartao, mes_ref:pagoEd.mes, valor_real:v, valor_app:pagoEd.previsto});
+        if(cf){ cf.valor_real=real; cf.valor_app=pagoEd.previsto; }
+        else dados.conferidas.push({cartao:pagoEd.cartao, mes_ref:pagoEd.mes, valor_real:real, valor_app:pagoEd.previsto});
       }catch(e){}
     }
     try{ if(pagoEd.contaId) localStorage.setItem(chavePg(pagoEd.frente,"pagar"), String(pagoEd.contaId)); }catch(e){}
@@ -3947,7 +3981,7 @@ function pintarAPagar(){
     <div class="kpi"><div class="l">Já venceu, sem marcar</div><div class="v ${atras.length?"bad":"good"}">${atras.length?brl0(atTot):"nada"}</div>
       <div class="d">${atras.length ? "<b style='color:var(--bad)'>"+atras.length+" "+(atras.length===1?"conta":"contas")+"</b> para marcar ou pagar" : "tudo que venceu está marcado"}</div></div>
     <div class="kpi"><div class="l">Caixa em ${dataCurta(a.fim)}</div><div class="v ${corFim}">${a.semCaixa?"—":brl0(a.fimSaldo)}</div>
-      <div class="d">${a.semCaixa ? "frente coberta pelo caixa do casal" :
+      <div class="d">${a.semCaixa ? "frente coberta pelo caixa pessoal" :
         (a.entra>0 ? "com "+brl0(a.entra)+" já datado para entrar" : "sem nada datado para entrar")
         + " · menor: "+brl0(a.baixo.saldo)+" em "+dataCurta(a.baixo.data)}</div></div>`;
 
@@ -4537,8 +4571,24 @@ $("#fSalvar").onclick = async ()=>{
       /* se ja tinha mexido no caixa, desfaz com o valor antigo antes de gravar
          o novo; o conciliador refaz na sequencia com o valor certo */
       const antigo = dados.eventos.find(x=>x.id===form.id);
+      /* v64: recebimento da maquininha mora no "a receber" ate cair. Mudar o
+         valor, a forma ou a frente tem de mexer la tambem, senao o a receber
+         e os recebimentos futuros deixam de somar igual. */
+      const eraRec = !!(antigo && antigo.tipo==="entrada" && antigo.forma==="maquininha"
+                        && (!antigo.baixa_conta_id || antigo.baixa_receber_id));
+      const frenteAnt = antigo ? antigo.frente : null, valorAnt = antigo ? +antigo.valor : 0;
       if(antigo && antigo.baixa_conta_id) await desfazerBaixa(antigo);
       await rest("evento?id=eq."+form.id,{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify(corpo)});
+      if(antigo){
+        const ehRec = corpo.tipo==="entrada" && corpo.forma==="maquininha";
+        if(eraRec && ehRec && frenteAnt===corpo.frente){
+          const dif = +(+corpo.valor - valorAnt).toFixed(2);
+          if(dif) await somarAoReceber(corpo.frente, dif);
+        }else{
+          if(eraRec) await somarAoReceber(frenteAnt, -valorAnt);
+          if(ehRec) await somarAoReceber(corpo.frente, +corpo.valor);
+        }
+      }
       toast("Lançamento atualizado.");
     }else{
       if(refazer) corpo.descricao = semSufixo(corpo.descricao) || null;
@@ -4555,7 +4605,10 @@ $("#fSalvar").onclick = async ()=>{
           corpo.data = $("#fPrimeiro").value || somaDias(corpo.data,30);
         }
         await rest("evento",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(corpo)});
-        if(form.forma==="maquininha" && form.tipo==="entrada" && corpo.data>hojeISO())
+        /* v64: entra sempre no "a receber", mesmo com data de hoje ou passada:
+           quem tira de la e a baixa. Antes, venda registrada com atraso saia do
+           a receber sem nunca ter entrado. */
+        if(form.forma==="maquininha" && form.tipo==="entrada")
           await somarAoReceber(corpo.frente, corpo.valor);
         toast("Lançado.");
       }else{
@@ -4590,7 +4643,7 @@ $("#fSalvar").onclick = async ()=>{
         }
         await rest("evento",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(linhas)});
         if(maq && form.tipo==="entrada"){
-          const futuro = linhas.filter(l=>l.data>hojeISO()).reduce((a,l)=>a+ +l.valor,0);
+          const futuro = +linhas.reduce((a,l)=>a+ +l.valor,0).toFixed(2);
           await somarAoReceber(corpo.frente, futuro);
         }
         /* somar_parcelas e divida de cartao. Entrada nunca entra ai, senao um

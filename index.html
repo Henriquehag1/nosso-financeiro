@@ -647,7 +647,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "66";
+const VERSAO = "67";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -872,8 +872,16 @@ function janelaInicio(){
    Com mais de mil lancamentos na janela, os mais antigos ficavam de fora sem
    aviso (em dez/26 a tela so enxergava de 26/08 em diante). Agora busca em
    paginas ate acabar. */
+/* mesma regra da funcao chave_loja do banco: minusculas, sem acento, sem
+   numeros e sem o prefixo da maquininha (PAG*, MP *, IFD*...) */
+function chaveLoja(t){
+  let s=String(t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  s=s.replace(/^(pag\*|pg \*|mp \*|mercadopago\*|ifd\*|ifood \*|sumup \*|stone \*|cielo \*|ec \*|pay \*|zp \*|dl \*|ebn \*|paypal \*)/,"");
+  s=s.replace(/[^a-z ]+/g," ").replace(/\s+/g," ").trim();
+  return s||null;
+}
 async function carregarEventos(){
-  const base="evento?select=id,data,valor,tipo,frente,descricao,forma,cartao,categoria_id,origem,obs,criado_por,parcelas,parcela_num,grupo,criado_em,baixado_em,baixa_conta_id,baixa_receber_id&data=gte."+janelaInicio()+"&order=data.desc,criado_em.desc,id.desc";
+  const base="evento?select=id,data,valor,tipo,frente,descricao,forma,cartao,categoria_id,origem,obs,criado_por,parcelas,parcela_num,grupo,criado_em,baixado_em,baixa_conta_id,baixa_receber_id,a_classificar,estabelecimento&data=gte."+janelaInicio()+"&order=data.desc,criado_em.desc,id.desc";
   const tudo=[], vistos=new Set();
   for(let pg=0; pg<20; pg++){
     const lote = await rest(base+"&limit=1000&offset="+(pg*1000)) || [];
@@ -1958,7 +1966,15 @@ function pintar(){
     }
   })();
 
+  /* v67: compras que entraram sozinhas pela Carteira do iPhone e ainda
+     esperam alguem dizer o que foram */
+  const pendCl = filtra(dados.eventos).filter(e=>e.a_classificar);
   $("#cards").innerHTML = `
+    ${pendCl.length ? `
+    <div class="card full abre" data-p="classificar" style="border-color:var(--warn)">
+      <div class="k" style="color:var(--warn)">PARA CLASSIFICAR</div>
+      <div class="v warn" style="font-size:19px">${pendCl.length} compra${pendCl.length>1?"s":""} · ${brl(pendCl.reduce((a,e)=>a+ +e.valor,0))}</div>
+      <div class="n">entraram sozinhas pelo cartão · toque e diga o que foi</div></div>` : ""}
     ${alertas.length ? alertas.map(a=>`
     <div class="card full abre" data-p="${a.p}" style="border-color:var(--warn)">
       <div class="k" style="color:var(--warn)">CONFERIR</div>
@@ -2424,6 +2440,26 @@ function abrirLista(qual){
   const r=resumo(), mes=mesRef(), add=$("#slAdd");
   const diaHoje=new Date().getDate();
   add.textContent=""; add.onclick=null;
+
+  /* ---------- v67: compras capturadas pela Carteira, para classificar ---------- */
+  if(qual==="classificar"){
+    const pend=filtra(dados.eventos).filter(e=>e.a_classificar)
+      .sort((a,b)=> a.data<b.data?1:a.data>b.data?-1:0);
+    $("#slTitulo").textContent="Para classificar";
+    $("#slNota").innerHTML="Estas compras entraram sozinhas quando o cartão foi usado pelo iPhone. "
+      + "Toque em cada uma, escolha a frente e a categoria e salve. "
+      + "<b>Da próxima vez que a mesma loja aparecer, o app já classifica sozinho.</b> "
+      + "Se a compra foi recusada ou não aconteceu, abra e exclua.";
+    $("#slConteudo").innerHTML = pend.length
+      ? '<div class="list">'+pend.map(e=>'<div class="row tap" data-ev="'+e.id+'"><div class="mid">'
+          + '<div class="t">'+(e.estabelecimento||e.descricao||"Compra no cartão")+'</div>'
+          + '<div class="s">'+rotuloDia(e.data)+' · '+(e.cartao||"cartão")+'</div></div>'
+          + '<div class="amt">'+brl(e.valor)+'</div></div>').join("")+'</div>'
+      : '<div class="msg ok">Nada para classificar.</div>';
+    $("#slConteudo").querySelectorAll("[data-ev]").forEach(el=>el.onclick=()=>{ fecharSheet("#sheetLista"); abrirFolha(el.dataset.ev); });
+    abrirSheet("#sheetLista");
+    return;
+  }
 
   /* ---------- onde esta o dinheiro ---------- */
   if(qual==="saldos"){
@@ -4640,7 +4676,18 @@ $("#fSalvar").onclick = async ()=>{
                         && (!antigo.baixa_conta_id || antigo.baixa_receber_id));
       const frenteAnt = antigo ? antigo.frente : null, valorAnt = antigo ? +antigo.valor : 0;
       if(antigo && antigo.baixa_conta_id) await desfazerBaixa(antigo);
+      /* v67: salvar uma compra capturada tira ela da fila e ensina a loja */
+      if(antigo && antigo.a_classificar) corpo.a_classificar=false;
       await rest("evento?id=eq."+form.id,{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify(corpo)});
+      if(antigo && antigo.estabelecimento && corpo.categoria_id){
+        try{
+          const k=chaveLoja(antigo.estabelecimento);
+          if(k) await rest("regra_estabelecimento?on_conflict=casal_id,chave",{method:"POST",
+            headers:{Prefer:"resolution=merge-duplicates,return=minimal"},
+            body:JSON.stringify({casal_id:await meuCasal(), chave:k, exemplo:String(antigo.estabelecimento).slice(0,80),
+                                 categoria_id:corpo.categoria_id, frente:corpo.frente, atualizado_em:new Date().toISOString()})});
+        }catch(e){}
+      }
       if(antigo){
         const ehRec = corpo.tipo==="entrada" && corpo.forma==="maquininha";
         if(eraRec && ehRec && frenteAnt===corpo.frente){

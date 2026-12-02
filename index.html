@@ -647,7 +647,7 @@ select.inp{appearance:none;background-image:linear-gradient(45deg,transparent 50
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "65";
+const VERSAO = "66";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -3668,6 +3668,27 @@ async function marcarConta(id,el){
       dados.pagos=dados.pagos.filter(p=>p.conta_fixa_id!==id);
     }else{
       const casal=await meuCasal();
+      /* v66: se ja existe um lancamento desse mesmo pagamento, a conta fica
+         paga com o valor e a conta bancaria dele, e o lancamento sai. Assim
+         o dinheiro sai do caixa uma vez so. */
+      const rep_ = lancamentoParecidoComConta(conta);
+      if(rep_ && window.confirm('Já existe o lançamento "'+(rep_.descricao||"sem descrição")+'" de '+brl(rep_.valor)
+            +' em '+dataCurta(rep_.data)+'.\n\nÉ este mesmo pagamento?\n\n'
+            +'OK: é o mesmo. Marco a conta como paga e tiro o lançamento repetido.\n'
+            +'Cancelar: é outro. Marco a conta e desconto do caixa normalmente.')){
+        const vRep=+(+rep_.valor).toFixed(2);
+        let contaRep = rep_.baixa_conta_id || null;
+        if(!contaRep){ const cx=contaPadrao(conta.frente,"pagar",vRep); contaRep = cx?cx.id:null;
+                       if(contaRep) await moverSaldo(contaRep, -vRep); }
+        await rest("pagamento_conta",{method:"POST",headers:{Prefer:"return=minimal"},
+          body:JSON.stringify({casal_id:casal,conta_fixa_id:rp.cid,mes_ref:rp.mref,valor:vRep,pago_conta_id:contaRep})});
+        dados.pagos.push({conta_fixa_id:id,mes_ref:rp.mref,valor:vRep,pago_conta_id:contaRep});
+        /* o lancamento sai sem devolver o dinheiro: a saida dele vira a saida da conta fixa */
+        await rest("evento?id=eq."+rep_.id,{method:"DELETE",headers:{Prefer:"return=minimal"}});
+        dados.eventos=dados.eventos.filter(x=>x.id!==rep_.id);
+        toast("Conta paga com o lançamento que já existia. Saiu do caixa uma vez só.");
+        pintar(); return;
+      }
       const valor=+(+conta.valor).toFixed(2);
       const caixa=contaPadrao(conta.frente, "pagar", valor);
       await rest("pagamento_conta",{method:"POST",headers:{Prefer:"return=minimal"},
@@ -4444,12 +4465,42 @@ function avisoValor(valor, catId, tipo){
 function palavras(t){ return String(t||"").toLowerCase()
   .normalize("NFD").replace(/[\u0300-\u036f]/g,"")
   .split(/[^a-z0-9]+/).filter(w=>w.length>3); }
+/* v66: o nome bate mesmo abreviado ("Freela Yas" e a conta "Funcionaria ...
+   Yasmin"), e palavras que aparecem em quase toda conta nao contam. Foi assim
+   que o pagamento da funcionaria entrou duas vezes em novembro: como
+   lancamento e, no dia seguinte, como conta fixa paga. */
+const PALAVRAS_GENERICAS = new Set(["dos","das","para","por","com","que","uma","pix","pgto","pagamento",
+  "conta","mes","dia","dias","cada","metade","mensal","anual","quinzenal","atelie","pinheiros","apartamento",
+  "consultorio","confeitaria","funcionaria","funcionario","casa","plano","assinatura","parcela","freela",
+  "diaria","diarias","mae","acerto","resto"]);
+function palavrasNome(t){ return String(t||"").toLowerCase()
+  .normalize("NFD").replace(/[\u0300-\u036f]/g,"")
+  .split(/[^a-z0-9]+/).filter(w=>w.length>=3 && !PALAVRAS_GENERICAS.has(w) && !/^\d+$/.test(w)); }
+function nomeParecido(a, b){
+  const wa=palavrasNome(a), wb=palavrasNome(b);
+  return wa.some(x=>wb.some(y=> x===y || (y.length>x.length && y.startsWith(x)) || (x.length>y.length && x.startsWith(y))));
+}
 function pareceConta(c, valor, frente, desc){
   if(frente && c.frente!==frente) return false;
   const perto = Math.abs(valor - (+c.valor)) <= Math.max(1, (+c.valor)*0.15);
   const pd = palavras(desc), pc = palavras(c.descricao);
-  const nome = pd.length>0 && pc.some(w=>pd.includes(w));
+  const nome = (pd.length>0 && pc.some(w=>pd.includes(w))) || nomeParecido(desc, c.descricao);
   return perto || nome;
+}
+/* O caminho inverso: ao tocar em "paguei" numa conta fixa, ver se ja existe
+   um lancamento que parece ser esse mesmo pagamento (mesmo valor ou mesmo
+   nome, perto do vencimento). */
+function lancamentoParecidoComConta(c){
+  if(!c || c.cartao) return null;
+  const hoje=hojeISO();
+  const venc = c._occ || diaDoMes(mesRef(), c.dia||1);
+  const de=somaDias(venc,-10), ate=somaDias(venc,10);
+  const cands=(dados.eventos||[]).filter(e=> e.tipo==="gasto" && e.forma!=="cartao" && e.frente===c.frente
+      && (e.parcelas||1)===1 && !e.grupo && e.data>=de && e.data<=ate && e.data<=somaDias(hoje,1)
+      && (Math.abs(+e.valor - +c.valor)<=0.01 || nomeParecido(e.descricao, c.descricao)));
+  if(!cands.length) return null;
+  const dist=e=>Math.abs(new Date(e.data+"T12:00:00") - new Date(venc+"T12:00:00"));
+  return cands.sort((a,b)=>dist(a)-dist(b))[0];
 }
 function contasFixasParecidas(valor, frente, desc){
   const mes=mesRef(), pagos=new Set(dados.pagos.map(p=>p.conta_fixa_id));
@@ -4479,18 +4530,29 @@ async function marcarFixaDoLancamento(id, valorReal){
     const casal=await meuCasal();
     const cf=dados.contas.find(x=>x.id===id), pr=parDe(cf);
     if(pr){
+      /* v66: este caminho marcava a conta como paga sem tirar o dinheiro de
+         conta nenhuma. Agora sai da conta padrao da frente, como no "paguei". */
       const tot=+cf.valor + +pr.valor, v0=+(tot>0 ? valorReal*(+cf.valor)/tot : valorReal/2).toFixed(2);
-      const corpo=[{casal_id:casal, conta_fixa_id:id, mes_ref:mes, valor:v0}];
-      if(!dados.pagos.some(p=>p.conta_fixa_id===pr.id))
-        corpo.push({casal_id:casal, conta_fixa_id:pr.id, mes_ref:mes, valor:+(valorReal-v0).toFixed(2)});
+      const v1=+(valorReal-v0).toFixed(2);
+      const cx0=contaPadrao(cf.frente,"pagar",v0);
+      const corpo=[{casal_id:casal, conta_fixa_id:id, mes_ref:mes, valor:v0, pago_conta_id:cx0?cx0.id:null}];
+      let cx1=null;
+      if(!dados.pagos.some(p=>p.conta_fixa_id===pr.id)){
+        cx1=contaPadrao(pr.frente,"pagar",v1);
+        corpo.push({casal_id:casal, conta_fixa_id:pr.id, mes_ref:mes, valor:v1, pago_conta_id:cx1?cx1.id:null});
+      }
       await rest("pagamento_conta",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(corpo)});
+      if(cx0 && v0>0) await moverSaldo(cx0.id, -v0);
+      if(cx1 && v1>0) await moverSaldo(cx1.id, -v1);
     }else{
     const rpl=refPg(id, mes);
+    const vR=+valorReal.toFixed(2), cxR=contaPadrao(cf.frente,"pagar",vR);
     await rest("pagamento_conta",{method:"POST",headers:{Prefer:"return=minimal"},
-      body:JSON.stringify({casal_id:casal, conta_fixa_id:rpl.cid, mes_ref:rpl.mref, valor:+valorReal.toFixed(2)})});
+      body:JSON.stringify({casal_id:casal, conta_fixa_id:rpl.cid, mes_ref:rpl.mref, valor:vR, pago_conta_id:cxR?cxR.id:null})});
+    if(cxR && vR>0) await moverSaldo(cxR.id, -vR);
     }
     fecharSheet("#sheet");
-    toast("Conta fixa marcada como paga. Não lancei nada, para não contar duas vezes.");
+    toast("Conta fixa marcada como paga e o valor saiu do caixa. Não lancei nada, para não contar duas vezes.");
     await carregar();
   }catch(e){ $("#fMsg").innerHTML='<div class="msg err">'+e.message+'</div>'; }
 }

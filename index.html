@@ -735,7 +735,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "68";
+const VERSAO = "69";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -2096,12 +2096,12 @@ function pintar(){
 
   /* v67: compras que entraram sozinhas pela Carteira do iPhone e ainda
      esperam alguem dizer o que foram */
-  const pendCl = filtra(dados.eventos).filter(e=>e.a_classificar);
+  const pendCl = filaClassificar();
   $("#cards").innerHTML = `
     ${pendCl.length ? `
     <div class="card full abre alerta" data-p="classificar">
       <div class="k">PARA CLASSIFICAR</div>
-      <div class="v">${pendCl.length} compra${pendCl.length>1?"s":""} · ${brl(pendCl.reduce((a,e)=>a+ +e.valor,0))}</div>
+      <div class="v">${pendCl.length} compra${pendCl.length>1?"s":""} · ${brl(pendCl.reduce((a,x)=>a+x.total,0))}</div>
       <div class="n">entraram sozinhas pelo cartão · toque e diga o que foi</div></div>` : ""}
     ${alertas.length ? alertas.map(a=>`
     <div class="card full abre alerta" data-p="${a.p}">
@@ -2571,18 +2571,19 @@ function abrirLista(qual){
 
   /* ---------- v67: compras capturadas pela Carteira, para classificar ---------- */
   if(qual==="classificar"){
-    const pend=filtra(dados.eventos).filter(e=>e.a_classificar)
-      .sort((a,b)=> a.data<b.data?1:a.data>b.data?-1:0);
+    const pend=filaClassificar();
     $("#slTitulo").textContent="Para classificar";
     $("#slNota").innerHTML="Estas compras entraram sozinhas quando o cartão foi usado pelo iPhone. "
-      + "Toque em cada uma, escolha a frente e a categoria e salve. "
+      + "Toque em cada uma, escolha a frente e a categoria e salve. Se foi parcelada, diga em quantas vezes: o banco só avisa o total. "
       + "<b>Da próxima vez que a mesma loja aparecer, o app já classifica sozinho.</b> "
       + "Se a compra foi recusada ou não aconteceu, abra e exclua.";
     $("#slConteudo").innerHTML = pend.length
-      ? '<div class="list">'+pend.map(e=>'<div class="row tap" data-ev="'+e.id+'"><div class="mid">'
-          + '<div class="t">'+(e.estabelecimento||e.descricao||"Compra no cartão")+'</div>'
-          + '<div class="s">'+rotuloDia(e.data)+' · '+(e.cartao||"cartão")+'</div></div>'
-          + '<div class="amt">'+brl(e.valor)+'</div></div>').join("")+'</div>'
+      ? '<div class="list">'+pend.map(x=>{ const e=x.ev;
+          return '<div class="row tap" data-ev="'+e.id+'"><div class="mid">'
+          + '<div class="t">'+(e.estabelecimento||semSufixo(e.descricao)||"Compra no cartão")+'</div>'
+          + '<div class="s">'+rotuloDia(e.data)+' · '+(e.cartao||"cartão")
+          + (x.n>1 ? ' · <b>'+x.n+'x de '+brl(x.parcela)+'</b>' : '')+'</div></div>'
+          + '<div class="amt">'+brl(x.total)+'</div></div>'; }).join("")+'</div>'
       : '<div class="msg ok">Nada para classificar.</div>';
     $("#slConteudo").querySelectorAll("[data-ev]").forEach(el=>el.onclick=()=>{ fecharSheet("#sheetLista"); abrirFolha(el.dataset.ev); });
     abrirSheet("#sheetLista");
@@ -4338,12 +4339,35 @@ function recentes(){
   return out;
 }
 let editandoParcelado=false;
+/* v69: a fila "para classificar" mostra uma linha por COMPRA. As parcelas de
+   uma compra parcelada viram uma linha so, com o total e o numero de vezes. */
+function filaClassificar(){
+  const pend=filtra(dados.eventos).filter(e=>e.a_classificar), grupos={}, out=[];
+  pend.forEach(e=>{
+    if(!e.grupo){ out.push({ev:e, total:+e.valor, n:1, parcela:+e.valor}); return; }
+    let g=grupos[e.grupo];
+    if(!g){ g=grupos[e.grupo]={ev:e, total:0, n:e.parcelas||1, parcela:+e.valor, k:0}; out.push(g); }
+    g.total+= +e.valor; g.k++;
+    if((e.parcela_num||1) < (g.ev.parcela_num||1)) g.ev=e;
+    if((e.parcela_num||1)===2) g.parcela=+e.valor;
+  });
+  return out.sort((a,b)=> a.ev.data<b.ev.data?1:a.ev.data>b.ev.data?-1:0);
+}
 const semSufixo = d => (d||"").replace(/\s+\d+\/\d+$/,"").trim();
 /* busca no banco, nao na memoria: a memoria so guarda 12 meses e uma compra
    em 18x poderia vir pela metade */
+async function aprenderLoja(loja, catId, frente){
+  try{
+    const k=chaveLoja(loja);
+    if(k) await rest("regra_estabelecimento?on_conflict=casal_id,chave",{method:"POST",
+      headers:{Prefer:"resolution=merge-duplicates,return=minimal"},
+      body:JSON.stringify({casal_id:await meuCasal(), chave:k, exemplo:String(loja).slice(0,80),
+                           categoria_id:catId, frente:frente, atualizado_em:new Date().toISOString()})});
+  }catch(e){}
+}
 async function irmaosDoGrupo(grupo){
   return await rest("evento?grupo=eq."+grupo
-    + "&select=id,data,valor,tipo,frente,descricao,forma,cartao,categoria_id,obs,parcelas,parcela_num,grupo,baixado_em,baixa_conta_id,baixa_receber_id"
+    + "&select=id,data,valor,tipo,frente,descricao,forma,cartao,categoria_id,obs,parcelas,parcela_num,grupo,baixado_em,baixa_conta_id,baixa_receber_id,a_classificar,estabelecimento"
     + "&order=parcela_num.asc") || [];
 }
 async function carregarGrupoNaFolha(ev){
@@ -4549,7 +4573,9 @@ function notaMaquininha(){
 const OPC_PARC=[1,2,3,4,5,6,7,8,9,10,11,12,18,24];
 function pintarParcelas(){
   const box=$("#fParcelas"), caixa=$("#fParcelasBox");
-  if(form.id && !(form.grupo && !form.grupo.maq)){ caixa.classList.add("hide"); return; }   /* editando avulso: nao parcela por aqui */
+  /* editando avulso: so a compra no cartao a vista pode virar parcelada (v69) */
+  const avulsoCartao = form.id && !editandoParcelado && form.tipo==="gasto" && form.forma==="cartao";
+  if(form.id && !(form.grupo && !form.grupo.maq) && !avulsoCartao){ caixa.classList.add("hide"); form.parcelas = form.grupo ? form.parcelas : 1; return; }
 
   caixa.classList.remove("hide");
   const rec = form.tipo==="entrada";
@@ -4570,7 +4596,8 @@ function notaParcela(){
   el.classList.remove("hide");
   const p=total/form.parcelas;
   const fim=(function(){ let m=mesRef(new Date($("#fData").value+"T12:00:00")); for(let i=1;i<form.parcelas;i++) m=mesSeguinte(m); return m; })();
-  el.innerHTML = 'Vou gravar <b>'+form.parcelas+' parcelas de '+brl(p)+'</b>, uma por mês, indo até <b>'+nomeMes(fim)+'</b>. '
+  el.innerHTML = (form.id && !editandoParcelado ? 'O valor acima é o <b>total</b> que o banco avisou. ' : '')
+    + 'Vou gravar <b>'+form.parcelas+' parcelas de '+brl(p)+'</b>, uma por mês, indo até <b>'+nomeMes(fim)+'</b>. '
     + (form.forma==="cartao"
         ? 'Cada parcela entra na fatura do <b>'+(form.cartao||"cartão")+'</b> do mês certo e soma na dívida do cartão.'
         : 'Cada parcela entra como saída no mês dela.');
@@ -4789,10 +4816,16 @@ $("#fSalvar").onclick = async ()=>{
           await somarAoReceber(g.frente, -noReceber); await somarAoReceber(novaFrente, noReceber);
         }
       }
+      /* v69: classificar uma compra parcelada tira as N parcelas da fila de uma vez
+         (antes cada parcela continuava pedindo classificacao) */
+      const naFila = g.irmaos.some(x=>x.a_classificar);
       await Promise.all(g.irmaos.map(x=>rest("evento?id=eq."+x.id,{method:"PATCH",headers:{Prefer:"return=minimal"},
-        body:JSON.stringify({ categoria_id:corpo.categoria_id, frente:novaFrente,
-          descricao:(base||nomeCat(dados.cat.find(c=>c.id===form.catId)))+" "+(x.parcela_num||1)+"/"+g.n })})));
-      toast("Compra atualizada nas "+g.n+" parcelas.");
+        body:JSON.stringify(Object.assign({ categoria_id:corpo.categoria_id, frente:novaFrente,
+          descricao:(base||nomeCat(dados.cat.find(c=>c.id===form.catId)))+" "+(x.parcela_num||1)+"/"+g.n },
+          naFila ? {a_classificar:false} : {}))})));
+      const loja = (g.irmaos.find(x=>x.estabelecimento)||{}).estabelecimento;
+      if(naFila && loja) await aprenderLoja(loja, corpo.categoria_id, novaFrente);
+      toast(naFila ? "Classificada: as "+g.n+" parcelas saíram da fila." : "Compra atualizada nas "+g.n+" parcelas.");
     }else if(form.id && !refazer){
       /* se ja tinha mexido no caixa, desfaz com o valor antigo antes de gravar
          o novo; o conciliador refaz na sequencia com o valor certo */
@@ -4807,14 +4840,15 @@ $("#fSalvar").onclick = async ()=>{
       /* v67: salvar uma compra capturada tira ela da fila e ensina a loja */
       if(antigo && antigo.a_classificar) corpo.a_classificar=false;
       await rest("evento?id=eq."+form.id,{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify(corpo)});
-      if(antigo && antigo.estabelecimento && corpo.categoria_id){
-        try{
-          const k=chaveLoja(antigo.estabelecimento);
-          if(k) await rest("regra_estabelecimento?on_conflict=casal_id,chave",{method:"POST",
-            headers:{Prefer:"resolution=merge-duplicates,return=minimal"},
-            body:JSON.stringify({casal_id:await meuCasal(), chave:k, exemplo:String(antigo.estabelecimento).slice(0,80),
-                                 categoria_id:corpo.categoria_id, frente:corpo.frente, atualizado_em:new Date().toISOString()})});
-        }catch(e){}
+      if(antigo && antigo.estabelecimento && corpo.categoria_id)
+        await aprenderLoja(antigo.estabelecimento, corpo.categoria_id, corpo.frente);
+      /* v69: compra do cartao que estava a vista (o Santander avisa so o total)
+         e foi dita parcelada aqui: o banco divide e poe cada parcela na fatura certa */
+      const nDiv = Math.max(1, form.parcelas||1);
+      if(nDiv>1 && antigo && !antigo.grupo && corpo.tipo==="gasto" && corpo.forma==="cartao" && corpo.cartao){
+        await api("/rest/v1/rpc/dividir_compra_app",{method:"POST",body:JSON.stringify({p_id:form.id, p_n:nDiv})});
+        toast("Dividida em "+nDiv+" parcelas de "+brl(+corpo.valor/nDiv)+", faturas acertadas.");
+        fecharSheet("#sheet"); await carregar(); return;
       }
       if(antigo){
         const ehRec = corpo.tipo==="entrada" && corpo.forma==="maquininha";

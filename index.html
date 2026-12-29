@@ -735,7 +735,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "69";
+const VERSAO = "70";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -1084,7 +1084,10 @@ function contaPadrao(frente, uso, valor){
        if(g){ const s=cs.find(x=>String(x.id)===g); if(s) return s; } }catch(e){}
   /* primeiro a conta da propria frente; so se ela nao tiver conta e que cai
      para as do casal, que e de onde o dinheiro sai quando falta. */
-  const doGrupo = cs.filter(x=>x.frente===frente).sort((a,b)=>+b.valor-+a.valor);
+  /* v70: o iFood Pago so recebe repasse do iFood; Pix e pagamento da confeitaria
+     continuam no Nubank PJ mesmo quando o iFood Pago tem mais saldo */
+  const minhas = cs.filter(x=>x.frente===frente), semIfood = minhas.filter(x=>!ehIfoodPago(x));
+  const doGrupo = (semIfood.length ? semIfood : minhas).sort((a,b)=>+b.valor-+a.valor);
   /* a conta da frente so vale se ela cobre o pagamento; senao o app iria
      deixar a Nubank da confeitaria negativa ao pagar o aluguel do atelie */
   const cobre = x => (uso!=="pagar") || !(valor>0) || (+x.valor >= +valor);
@@ -1095,6 +1098,54 @@ function contaPadrao(frente, uso, valor){
   return doGrupo[0] || doCasal[0] || maior;
 }
 function nomeCurto(s){ return s ? String(s.nome).split(" (")[0] : ""; }
+function ehIfoodPago(s){ return /ifood pago/i.test(String((s&&s.nome)||"")); }
+
+/* ---------------- v70: o que ainda vai cair fora da maquininha ----------------
+   A maquininha tem uma conta "a receber" com saldo. Repasse de iFood, 99Food e
+   Keeta, Pix combinado e plantao ja estao lancados com a data em que caem. Aqui
+   eles sao so LIDOS desses lancamentos, nunca gravados numa conta: assim cada
+   real aparece uma vez, ou em "ainda vai cair", ou no saldo de uma conta. */
+/* Repasse de plataforma nao tem forma de pagamento e nao entra sozinho no caixa:
+   passou da data e ninguem confirmou, continua em "ainda vai cair". */
+function aConfirmar(e){
+  return e.tipo==="entrada" && !e.forma && !e.baixado_em && e.data<=hojeISO();
+}
+function jaCaiu(e){ return e.data<=hojeISO() && !aConfirmar(e); }
+function vaiCairForaDaMaquininha(){
+  return filtra(dados.eventos).filter(e=>contaComoEntrada(e) && e.forma!=="maquininha"
+    && !e.baixado_em && (e.data>hojeISO() || aConfirmar(e)))
+    .sort((a,b)=>a.data<b.data?-1:a.data>b.data?1:0);
+}
+const PLATAFORMAS=["ifood","99food","keeta"];
+function paiDe(e){ const c=(dados.cat||[]).find(x=>x.id===e.categoria_id); return c ? String(c.pai||"") : ""; }
+function ehPlataforma(e){ return e.frente==="confeitaria" && PLATAFORMAS.includes(paiDe(e).toLowerCase().trim()); }
+function contaDoRepasse(e){
+  if(paiDe(e).toLowerCase().trim()==="ifood"){
+    const s=contasDeCaixa().find(x=>x.frente===e.frente && ehIfoodPago(x)); if(s) return s;
+  }
+  return contaPadrao(e.frente, "receber", +e.valor);
+}
+/* "Ja caiu": poe o repasse na conta certa, uma vez so. A trava e a mesma do
+   conciliador: so grava quem achar o lancamento ainda sem baixa. */
+let confirmandoCaiu=false;
+async function confirmarCaiu(id){
+  if(confirmandoCaiu) return;
+  const e=(dados.eventos||[]).find(x=>x.id===id); if(!e || e.baixado_em) return;
+  const conta=contaDoRepasse(e); if(!conta){ toast("Cadastre a conta que recebe esse valor.",true); return; }
+  if(!window.confirm(brl(e.valor)+" caiu em "+nomeCurto(conta)+"?\n\n"+(e.descricao||"")
+      +"\n\nO valor sai de \"ainda vai cair\" e entra no saldo dessa conta. "
+      +"Se você já corrigiu esse saldo pelo banco hoje, cancele e avise o Claude.")) return;
+  confirmandoCaiu=true;
+  try{
+    const ok = await rest("evento?id=eq."+e.id+"&baixado_em=is.null",
+      {method:"PATCH",headers:{Prefer:"return=representation"},
+       body:JSON.stringify({baixado_em:new Date().toISOString(), baixa_conta_id:conta.id})});
+    if(!ok || !ok.length) toast("Esse valor já tinha sido confirmado.");
+    else{ await moverSaldo(conta.id, +(+e.valor).toFixed(2)); toast(brl(e.valor)+" entrou em "+nomeCurto(conta)+"."); }
+    await carregar(); abrirLista("saldos");
+  }catch(err){ toast("Não consegui registrar: "+err.message,true); }
+  finally{ confirmandoCaiu=false; }
+}
 /* ---------- conta a cada 14 dias (ex.: funcionaria paga quinta sim, quinta nao) ----------
    O banco guarda uma linha so, com a data do primeiro pagamento em "inicio".
    Ao carregar, ela vira uma conta por data, cada uma valendo so no seu mes, e
@@ -1420,7 +1471,7 @@ function saudeDoMes(m){
   const fim=mesSeguinte(m);
   const evs=filtra(dados.eventos).filter(e=>e.data>=m && e.data<fim);
   const entrou  = evs.filter(contaComoEntrada).reduce((a,e)=>a+ +e.valor,0);
-  const previsto= evs.filter(e=>contaComoEntrada(e) && e.data>hojeISO()).reduce((a,e)=>a+ +e.valor,0);
+  const previsto= evs.filter(e=>contaComoEntrada(e) && !jaCaiu(e)).reduce((a,e)=>a+ +e.valor,0);
   /* entrada que nao veio da maquininha caiu na hora, entao ja e venda do mes */
   const naVista = evs.filter(e=>contaComoEntrada(e) && e.forma!=="maquininha")
                      .reduce((a,e)=>a+ +e.valor,0);
@@ -1515,8 +1566,8 @@ function entrouPorGrupo(m){
   const o={}; (cons?GRUPOS_CONS_CAIXA:GRUPOS_ENTROU).forEach(([g])=>o[g]=0);
   const hist=histCaixaDoMes(m);
   if(m<MES_ZERO && hist.length){ hist.forEach(h=>{ o[grupoDe(h.canal)]+= +h.valor; }); return o; }
-  const fim=mesSeguinte(m), hj=hojeISO();
-  filtra(dados.eventos).filter(e=>contaComoEntrada(e) && e.data>=m && e.data<fim && e.data<=hj).forEach(e=>{
+  const fim=mesSeguinte(m);
+  filtra(dados.eventos).filter(e=>contaComoEntrada(e) && e.data>=m && e.data<fim && jaCaiu(e)).forEach(e=>{
     if(cons){ o[grupoCons(e.forma)] += +e.valor; return; }
     const c=dados.cat.find(x=>x.id===e.categoria_id);
     o[grupoDoCanal(c?c.pai:"")] += +e.valor;
@@ -1881,7 +1932,7 @@ function resumo(){
   const gastoParcelaVelha = evs.filter(e=>e.tipo==="gasto" && ehParcelaVelha(e))
                                .reduce((a,e)=>a+ +e.valor,0);
   const entradaMes = evs.filter(contaComoEntrada).reduce((a,e)=>a+ +e.valor,0);
-  const entradaAteHoje = evs.filter(e=>contaComoEntrada(e) && e.data<=hojeQ).reduce((a,e)=>a+ +e.valor,0);
+  const entradaAteHoje = evs.filter(e=>contaComoEntrada(e) && jaCaiu(e)).reduce((a,e)=>a+ +e.valor,0);
   const entradaAgendada = entradaMes - entradaAteHoje;
   const pagosIds = new Set(dados.pagos.map(p=>p.conta_fixa_id));
   const doBanco = contas.filter(c=>!c.cartao && cobraNesteMes(c,mes));
@@ -1964,7 +2015,7 @@ function resumo(){
   })();
   /* entradas ja datadas (maquininha vendida, Pix agendado) de amanha ate o fim do mes que vem */
   const entraAteProx = evsFiltrados.filter(e=>contaComoEntrada(e)
-      && e.data>hojeISO() && e.data<mesSeguinte(proxMes)).reduce((a,e)=>a+ +e.valor,0);
+      && !jaCaiu(e) && e.data<mesSeguinte(proxMes)).reduce((a,e)=>a+ +e.valor,0);
   const meses = folego.meses;
   const compromissoProx = compromissoDoMes(proxMes);
   return {entraAteProx,faturasAbertas,avulsasAbertas,caixa,caixaBruto,reservado,receber,custoFixo,divida:divida,faturaMes,faturaAberta,faturaProx,proxMes,gastoMes,gastoAteHoje,gastoAgendado,gastoParcelaVelha,entradaMes,entradaAteHoje,entradaAgendada,
@@ -2117,7 +2168,8 @@ function pintar(){
         if(rv>0) return "esta frente n\u00e3o tem caixa pr\u00f3prio que baste, ent\u00e3o o casal separa <b>"
           + brl(rv)+"</b> para o que ela precisa em "+nomeMes(mesSeguinte(mesRef()))
           + (r.caixaBruto>0 ? ", al\u00e9m dos "+brl(r.caixaBruto)+" que ela tem em conta" : "");
-        return (r.receber>0? "mais "+brl(r.receber)+" a receber" : "nada a receber registrado")
+        const vaiCair = r.receber + vaiCairForaDaMaquininha().reduce((a,e)=>a+ +e.valor,0);
+        return (vaiCair>0? "mais "+brl(vaiCair)+" ainda vai cair" : "nada a receber registrado")
           + (r.reservado>0 ? " \u00b7 j\u00e1 descontados "+brl(r.reservado)
                +" reservados para consult\u00f3rio e confeitaria" : "");
       })()}</div></div>
@@ -2601,14 +2653,17 @@ function abrirLista(qual){
     /* a receber registrado tem que ser igual a soma dos recebimentos com data
        futura. Se abrir diferenca, um dos dois esta errado e o folego mente. */
     const hj=hojeISO();
+    /* v70: so a maquininha mora na conta a receber; o resto e lido dos lancamentos */
     const futuros = filtra(dados.eventos)
-      .filter(e=>e.tipo==="entrada" && e.forma!=="cartao" && e.data>hj)
+      .filter(e=>e.tipo==="entrada" && e.forma==="maquininha" && e.data>hj)
       .reduce((a,e)=>a+ +e.valor,0);
+    const fora=vaiCairForaDaMaquininha(), plat=fora.filter(ehPlataforma), outros=fora.filter(e=>!ehPlataforma(e));
+    const totalVai=soma(aReceber)+soma(fora);
     const difRec = +(soma(aReceber) - futuros).toFixed(2);
     const resFr = reservasCaixa();
     const resTot = (resFr.consultorio||0)+(resFr.confeitaria||0);
     $("#slNota").innerHTML="Em caixa hoje <b>"+brl(soma(emCaixa))+"</b>"
-      + (aReceber.length? ", mais <b>"+brl(soma(aReceber))+"</b> que ainda vai cair" : "")
+      + (totalVai>0 ? ", mais <b>"+brl(totalVai)+"</b> que ainda vai cair" : "")
       + ". Toque em qualquer linha para corrigir o valor."
       + "<br><br>O caixa se move sozinho: pagar uma conta ou fatura tira o valor da conta, "
       + "e um recebimento entra no dia em que cai, saindo de \"ainda vai cair\". "
@@ -2626,7 +2681,7 @@ function abrirLista(qual){
       + (Math.abs(difRec) > 0.02
           ? "<br><br><b style='color:var(--warn)'>Conferir:</b> o \"ainda vai cair\" registrado está "
             + brl(Math.abs(difRec)) + (difRec>0 ? " acima" : " abaixo")
-            + " da soma dos recebimentos com data futura, que é "+brl(futuros)+"."
+            + " da soma das vendas na maquininha com data futura, que é "+brl(futuros)+"."
           : "");
     add.textContent="+ conta"; add.onclick=()=>{ fecharSheet("#sheetLista"); abrirSaldo(null); };
     const diasDe=(iso)=>{ if(!iso) return null; const d=new Date(iso); if(isNaN(d)) return null;
@@ -2646,11 +2701,49 @@ function abrirLista(qual){
         + '<span class="add" style="color:var(--ink3)">'+brl(soma(arr))+'</span></div>'
         + '<div class="list">'+arr.slice().sort((a,b)=>+b.valor-+a.valor).map(linhaS).join("")+'</div>'
       : "";
-    $("#slConteudo").innerHTML = (bloco("Dinheiro que já é seu", emCaixa)
-      + bloco("Ainda vai cair", aReceber, "var(--warn)")) || '<div class="empty">Nenhuma conta cadastrada nesta lente.</div>';
+    /* v70: um grupo por origem; tocar abre as datas */
+    const grupoVai=(arr,chave,nome)=>{
+      const g={}; arr.forEach(e=>{ const k=chave(e); (g[k]=g[k]||[]).push(e); });
+      return Object.keys(g).sort((a,b)=>soma(g[b])-soma(g[a])).map(k=>{
+        const it=g[k], e0=it[0], atras=it.filter(aConfirmar);
+        const quando = atras.length ? '<span style="color:var(--warn)">'+brl(soma(atras))+' previsto para '+dataCurta(atras[0].data)+', falta confirmar</span>'
+          : (it.length===1 ? "cai em "+dataCurta(e0.data)
+             : it.length+" datas · a próxima em "+dataCurta(e0.data)+", "+brl(soma(it.filter(x=>x.data===e0.data))));
+        const onde = ehPlataforma(e0) ? contaDoRepasse(e0) : null;
+        return '<div class="row tap" data-vai="'+k+'" aria-expanded="false"><div class="mid"><div class="t">'+nome(e0)+'</div>'
+          + '<div class="s">'+quando+(onde?" · vai para "+nomeCurto(onde):"")+(lente==="tudo"&&!onde?" · "+rotulo(e0.frente):"")+'</div></div>'
+          + '<div class="amt">'+brl(soma(it))+'</div></div>'
+          + '<div class="hide" data-vaidet="'+k+'">'+it.map(e=>
+              '<div class="row tap" data-ev="'+e.id+'" style="padding-left:16px"><div class="mid"><div class="t" style="font-size:14px">'+(e.descricao||nome(e))+'</div>'
+              + '<div class="s">'+(aConfirmar(e)?"previsto para ":"cai em ")+dataCurta(e.data)+'</div></div>'
+              + (aConfirmar(e)?'<button class="chip" data-caiu="'+e.id+'">Já caiu</button>':'')
+              + '<div class="amt" style="font-size:14px">'+brl(e.valor)+'</div></div>').join("")+'</div>';
+      }).join("");
+    };
+    const blocoVai=(titulo,arr,chave,nome)=> arr.length
+      ? '<div class="sechead" style="margin:14px 0 8px"><h2 class="sec">'+titulo+'</h2><span class="add" style="color:var(--ink3)">'+brl(soma(arr))+'</span></div>'
+        + '<div class="list">'+grupoVai(arr,chave,nome)+'</div>' : "";
+    const comSaldo=aReceber.filter(s=>+s.valor!==0);
+    const maq=comSaldo.length?comSaldo:(fora.length?[]:aReceber);
+    const nomeCatDe=e=>{ const c=dados.cat.find(x=>x.id===e.categoria_id); return c?nomeCat(c):"Sem categoria"; };
+    const htmlVai = (maq.length||fora.length)
+      ? '<div class="sechead" id="vaiCair" style="margin:22px 0 4px"><h2 class="sec" style="color:var(--warn)">Ainda vai cair</h2>'
+        + '<span class="add" style="color:var(--ink3)">'+brl(totalVai)+'</span></div>'
+        + (fora.length ? '<div class="msg info" style="margin:0 0 4px">Cada valor aparece uma vez só: enquanto não cai fica aqui, quando cai passa para o saldo da conta. O que já está no iFood Pago ou no Nubank não entra aqui.</div>' : "")
+        + bloco("Vendas na maquininha", maq)
+        + blocoVai("Repasses das plataformas", plat, e=>"p"+e.categoria_id, e=>paiDe(e))
+        + blocoVai("Outros com data marcada", outros, e=>"o"+e.categoria_id+e.frente, nomeCatDe)
+      : "";
+    $("#slConteudo").innerHTML = (bloco("Dinheiro que já é seu", emCaixa) + htmlVai) || '<div class="empty">Nenhuma conta cadastrada nesta lente.</div>';
     $("#slConteudo").querySelectorAll("[data-saldo]").forEach(el=>el.onclick=()=>{
       fecharSheet("#sheetLista"); abrirSaldo(+el.dataset.saldo);
     });
+    $("#slConteudo").querySelectorAll("[data-vai]").forEach(el=>el.onclick=()=>{
+      const d=$("#slConteudo").querySelector('[data-vaidet="'+el.dataset.vai+'"]');
+      const fechado=d.classList.toggle("hide"); el.setAttribute("aria-expanded", String(!fechado));
+    });
+    $("#slConteudo").querySelectorAll("[data-ev]").forEach(el=>el.onclick=()=>{ fecharSheet("#sheetLista"); abrirFolha(el.dataset.ev); });
+    $("#slConteudo").querySelectorAll("[data-caiu]").forEach(b=>b.onclick=ev=>{ ev.stopPropagation(); confirmarCaiu(b.dataset.caiu); });
   }
 
   /* ---------- entrou no mes, de onde veio ----------
@@ -2692,7 +2785,7 @@ function abrirLista(qual){
     const doMes=filtra(dados.eventos).filter(e=>e.tipo==="entrada" && e.forma!=="cartao" && e.data>=m && e.data<fimM);
     const transf = doMes.filter(e=>lente==="tudo" && ehTransfInterna(e));
     const valem = doMes.filter(e=>!transf.includes(e));
-    const caiu = valem.filter(e=>e.data<=hj), vai = valem.filter(e=>e.data>hj);
+    const caiu = valem.filter(jaCaiu), vai = valem.filter(e=>!jaCaiu(e));
     const soma=a=>a.reduce((x,e)=>x+ +e.valor,0);
     const total=soma(caiu);
     const grupos={};
@@ -2712,7 +2805,7 @@ function abrirLista(qual){
     $("#slAdd").textContent=""; $("#slAdd").onclick=null;
 
     const linhaEv=(e)=>{
-      const quando = e.data>hj ? "cai em "+dataCurta(e.data) : rotuloDia(e.data);
+      const quando = e.data>hj ? "cai em "+dataCurta(e.data) : aConfirmar(e) ? "previsto para "+dataCurta(e.data)+", falta confirmar" : rotuloDia(e.data);
       const onde = contaDe(e);
       return '<div class="row tap" data-ev="'+e.id+'"><div class="mid">'
         + '<div class="t">'+(e.descricao||nomeDe(e.categoria_id))+'</div>'

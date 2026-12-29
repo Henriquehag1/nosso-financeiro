@@ -728,6 +728,32 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
   </div>
 </div>
 
+<div class="sheet hide" id="sheetPontos">
+  <div class="panel">
+    <div class="handle"></div>
+    <h3 id="ptTitulo">Pontos e milhas</h3>
+    <div class="lbl" style="margin-top:0">Programa</div>
+    <input class="inp" id="ptPrograma" maxlength="60" placeholder="ex.: Livelo">
+    <div class="lbl">De quem</div>
+    <div class="chips" id="ptQuem"></div>
+    <div class="lbl">Saldo hoje, em pontos</div>
+    <input class="inp" id="ptSaldo" inputmode="numeric" placeholder="0">
+    <div class="two" style="margin-top:4px">
+      <div><div class="lbl">Vencem primeiro</div><input class="inp" id="ptVenceQtd" inputmode="numeric" placeholder="quantos"></div>
+      <div><div class="lbl">Em que dia</div><input class="inp" id="ptVenceEm" type="date"></div>
+    </div>
+    <div class="lbl">Anotação</div>
+    <input class="inp" id="ptObs" maxlength="300" placeholder="opcional">
+    <div id="ptMsg"></div>
+    <div style="height:20px"></div>
+    <button class="btn" id="ptSalvar">Salvar</button>
+    <div style="height:10px"></div>
+    <button class="btn danger hide" id="ptExcluir">Excluir</button>
+    <div style="height:10px"></div>
+    <button class="btn ghost" id="ptCancelar">Cancelar</button>
+  </div>
+</div>
+
 <script>
 "use strict";
 /* ============================================================
@@ -735,7 +761,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "70";
+const VERSAO = "71";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -981,7 +1007,7 @@ async function carregarEventos(){
 async function carregar(){
   const mes = mesRef();
   try{
-    const [membro,cat,contas,parcelas,saldos,eventos,pagos,pagosFut,cartoes,conferidas,historico] = await Promise.all([
+    const [membro,cat,contas,parcelas,saldos,eventos,pagos,pagosFut,cartoes,conferidas,historico,pontos] = await Promise.all([
       rest("membro?select=user_id,nome,papel,casal_id"),
       rest("categoria?select=id,pai,filho,tipo,frentes,ativo,teto&ativo=is.true&order=pai.asc,filho.asc"),
       rest("conta_fixa?select=id,descricao,valor,dia,frente,cartao,periodicidade,mes_venc,varia,inicio,fim,par_id&ativo=is.true&order=dia.asc"),
@@ -995,14 +1021,16 @@ async function carregar(){
       rest("fatura_conferida?select=id,cartao,mes_ref,valor_real,valor_app"),
       /* historico mensal importado do extrato, anterior ao app; se a tabela
          falhar, o app segue sem ele */
-      rest("receita_historico?select=frente,mes,tipo,canal,valor,bruto,vale,fonte&order=mes.asc").catch(()=>[])
+      rest("receita_historico?select=frente,mes,tipo,canal,valor,bruto,vale,fonte&order=mes.asc").catch(()=>[]),
+      /* v71: pontos e milhas; se falhar, o app segue sem o card */
+      rest("pontos?select=id,programa,de_quem,saldo,vence_qtd,vence_em,obs,conferido_em&order=saldo.desc").catch(()=>null)
     ]);
     const meuId = sessao && sessao.user ? sessao.user.id : null;
     eu = (membro||[]).find(m=>m.user_id===meuId) || (membro && membro[0]) || {nome:"",papel:"parceiro"};
     if(eu.casal_id){ casalCache = eu.casal_id; try{ localStorage.setItem(LS_CASAL,eu.casal_id); }catch(e){} }
     const qz=expandirQuinzenais(contas||[], pagos||[]);
     dados={mesCarga:mes,cat,contas:qz.contas,contasBase:qz.base,parcelas,saldos,eventos,pagos,cartoes,
-           pagosFut:chavesAdiantadas(pagosFut||[], qz.base),conferidas:conferidas||[],historico:historico||[],membros:membro||[],cartoesLista:cartoes.map(c=>c.nome)};
+           pagosFut:chavesAdiantadas(pagosFut||[], qz.base),conferidas:conferidas||[],historico:historico||[],pontos:pontos,membros:membro||[],cartoesLista:cartoes.map(c=>c.nome)};
     ultimaCarga = Date.now();
     $("#btnSair").textContent = (eu.nome||"") + " · sair";
     montarLentes(); pintar();
@@ -2154,6 +2182,7 @@ function pintar(){
       <div class="k">PARA CLASSIFICAR</div>
       <div class="v">${pendCl.length} compra${pendCl.length>1?"s":""} · ${brl(pendCl.reduce((a,x)=>a+x.total,0))}</div>
       <div class="n">entraram sozinhas pelo cartão · toque e diga o que foi</div></div>` : ""}
+    ${alertaPontos()}
     ${alertas.length ? alertas.map(a=>`
     <div class="card full abre alerta" data-p="${a.p}">
       <div class="k">CONFERIR</div>
@@ -2254,12 +2283,13 @@ function pintar(){
     <div class="card full">
       <div class="k">SOBRA DEPOIS DE ${nomeMes(mesAtual).toUpperCase()} E ${nomeMes(r.proxMes).toUpperCase()}</div>
       <div class="v sm ${livre>=r.custoFixo*3?"good":livre>=r.custoFixo?"warn":"bad"}">${brl(livre)}</div>
-      <div class="n">${brl(r.caixa)} em caixa${r.entraAteProx>0 ? ", mais "+brl(r.entraAteProx)+" j\u00e1 datado para entrar" : ""}, menos ${brl(r.faltaTotal)} deste m\u00eas e ${brl(r.compromissoProx)} do pr\u00f3ximo \u00b7 sem contar venda nova</div></div>`;
+      <div class="n">${brl(r.caixa)} em caixa${r.entraAteProx>0 ? ", mais "+brl(r.entraAteProx)+" j\u00e1 datado para entrar" : ""}, menos ${brl(r.faltaTotal)} deste m\u00eas e ${brl(r.compromissoProx)} do pr\u00f3ximo \u00b7 sem contar venda nova</div></div>
+    ${cardPontos()}`;
 
   $("#cards").querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{
     const p=b.dataset.p;
     try{
-      if(p==="cartoes") abrirCartoes(null); else if(p==="apagar") abrirAPagar(); else abrirLista(p);
+      if(p==="cartoes") abrirCartoes(null); else if(p==="apagar") abrirAPagar(); else if(p==="pontos") abrirPontosLista(); else abrirLista(p);
     }catch(e){ toast("Não consegui abrir: "+e.message, true); }
   });
   $("#selo").textContent = selo();
@@ -2614,6 +2644,101 @@ function pintarExtrato(){
   var vm=$("#verMais");
   if(vm) vm.onclick=function(){ extratoTudo=true; pintarExtrato(); };
 }
+
+/* ---------------- v71: pontos e milhas ----------------
+   Ponto nao e dinheiro: mora numa tabela propria e nunca entra no caixa, no
+   folego nem em soma nenhuma em reais. Aparece em Tudo e Casal. */
+const AVISO_PONTOS_DIAS=90;
+const pts=v=>Math.round(+v||0).toLocaleString("pt-BR");
+function escPt(t){ return String(t||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function dataPt(iso){ return iso.slice(8,10)+"/"+iso.slice(5,7)+"/"+iso.slice(0,4); }
+function diasAtePt(iso){ return Math.round((new Date(iso+"T12:00:00")-new Date(hojeISO()+"T12:00:00"))/86400000); }
+function veTelaPontos(){ return Array.isArray(dados.pontos) && (lente==="tudo" || lente==="casa"); }
+function pontosVencendo(){
+  return (dados.pontos||[]).filter(x=>x.vence_em && +x.vence_qtd>0 && +x.saldo>0 && diasAtePt(x.vence_em)<=AVISO_PONTOS_DIAS)
+    .sort((a,b)=>a.vence_em<b.vence_em?-1:1);
+}
+function donoPt(x){ return x.de_quem==="jessica" ? "Jessica" : "Henrique"; }
+function alertaPontos(){
+  if(!veTelaPontos()) return "";
+  return pontosVencendo().map(x=>{ const d=diasAtePt(x.vence_em);
+    return '<div class="card full abre alerta" data-p="pontos"><div class="k">PONTOS VENCENDO</div>'
+      + '<div class="v">'+pts(x.vence_qtd)+' em '+escPt(x.programa)+'</div>'
+      + '<div class="n">'+(d<0 ? "venciam em "+dataPt(x.vence_em)+", confira o saldo" : d===0 ? "vencem hoje" : "vencem em "+dataPt(x.vence_em)+", faltam "+d+(d===1?" dia":" dias"))+' · '+donoPt(x)+'</div></div>'; }).join("");
+}
+function cardPontos(){
+  if(!veTelaPontos()) return "";
+  const l=dados.pontos.filter(x=>+x.saldo>0).sort((a,b)=>+b.saldo-+a.saldo);
+  return '<div class="card full abre" data-p="pontos"><div class="k">PONTOS E MILHAS</div>'
+    + '<div class="v sm">'+(l.length ? l.length+(l.length===1?" programa":" programas") : "nenhum registrado")+'</div>'
+    + '<div class="n">'+(l.length ? l.slice(0,3).map(x=>escPt(x.programa.split(" (")[0])+" "+pts(x.saldo)).join(" · ")+(l.length>3?" · e mais "+(l.length-3):"")+" · não entra no caixa" : "toque para registrar o primeiro")+'</div></div>';
+}
+function abrirPontosLista(){
+  $("#slTitulo").textContent="Pontos e milhas";
+  $("#slNota").innerHTML="Toque num programa para corrigir o saldo. O app avisa na tela inicial "+AVISO_PONTOS_DIAS+" dias antes de vencer. "
+    + "<b>Ponto não é dinheiro</b>: nada daqui entra no caixa. O saldo não se atualiza sozinho.";
+  $("#slAdd").textContent="+ programa"; $("#slAdd").onclick=()=>{ fecharSheet("#sheetLista"); abrirPonto(null); };
+  const linha=x=>{
+    const d = x.vence_em ? diasAtePt(x.vence_em) : null, perto = d!=null && +x.vence_qtd>0 && d<=AVISO_PONTOS_DIAS;
+    const vence = x.vence_em && +x.vence_qtd>0
+      ? '<span'+(perto?' style="color:var(--warn);font-weight:600"':'')+'>'+pts(x.vence_qtd)+(d<0?" venciam em ":" vencem em ")+dataPt(x.vence_em)+'</span>' : "sem vencimento registrado";
+    const cf = x.conferido_em ? new Date(x.conferido_em) : null, dias = cf ? Math.floor((Date.now()-cf.getTime())/86400000) : null;
+    return '<div class="row tap" data-pt="'+x.id+'"><div class="mid"><div class="t">'+escPt(x.programa)+'</div>'
+      + '<div class="s" style="-webkit-line-clamp:4">'+vence+(dias!=null?' · conferido '+(dias<=0?"hoje":dias===1?"ontem":"há "+dias+" dias"):"")
+      + (x.obs?'<br>'+escPt(x.obs):'')+'</div></div><div class="amt">'+pts(x.saldo)+'</div></div>'; };
+  const grupo=(nome,arr)=> arr.length ? '<div class="sechead" style="margin:14px 0 8px"><h2 class="sec">'+nome+'</h2></div><div class="list">'
+    + arr.slice().sort((a,b)=>+b.saldo-+a.saldo).map(linha).join("")+'</div>' : "";
+  const l=dados.pontos||[];
+  $("#slConteudo").innerHTML = (grupo("Henrique", l.filter(x=>x.de_quem!=="jessica"))+grupo("Jessica", l.filter(x=>x.de_quem==="jessica")))
+    || '<div class="empty">Nenhum programa ainda. Toque em + programa.</div>';
+  $("#slConteudo").querySelectorAll("[data-pt]").forEach(el=>el.onclick=()=>{ fecharSheet("#sheetLista"); abrirPonto(+el.dataset.pt); });
+  abrirSheet("#sheetLista");
+}
+let ptEd={id:null, quem:"henrique"};
+function pintarPtQuem(){
+  $("#ptQuem").innerHTML=[["henrique","Henrique"],["jessica","Jessica"]].map(q=>'<button class="chip'+(ptEd.quem===q[0]?" on":"")+'" data-q="'+q[0]+'">'+q[1]+'</button>').join("");
+  $("#ptQuem").querySelectorAll("[data-q]").forEach(b=>b.onclick=()=>{ ptEd.quem=b.dataset.q; pintarPtQuem(); });
+}
+function abrirPonto(id){
+  const x=id ? (dados.pontos||[]).find(p=>p.id===id) : null;
+  ptEd={id:x?x.id:null, quem:x?x.de_quem:"henrique"};
+  $("#ptTitulo").textContent=x?"Atualizar pontos":"Novo programa";
+  $("#ptPrograma").value=x?x.programa:""; $("#ptSaldo").value=x?pts(x.saldo):"";
+  $("#ptVenceQtd").value=x&&x.vence_qtd!=null?pts(x.vence_qtd):""; $("#ptVenceEm").value=x&&x.vence_em?x.vence_em:"";
+  $("#ptObs").value=x&&x.obs?x.obs:""; $("#ptMsg").innerHTML="";
+  $("#ptExcluir").classList.toggle("hide", !x);
+  pintarPtQuem(); abrirSheet("#sheetPontos");
+}
+$("#ptCancelar").onclick=()=>fecharSheet("#sheetPontos");
+/* ponto e sempre inteiro: 106.883 e cento e seis mil, nunca decimal */
+function lerPontos(t){ const s=String(t||"").trim(); if(!s) return null; const d=s.replace(/[.\s]/g,""); return /^\d+$/.test(d) ? +d : NaN; }
+let salvandoPt=false;
+$("#ptSalvar").onclick=async()=>{
+  if(salvandoPt) return;
+  const erro=t=>{ $("#ptMsg").innerHTML='<div class="msg err" style="margin-top:14px">'+t+'</div>'; };
+  const programa=$("#ptPrograma").value.trim(), saldo=lerPontos($("#ptSaldo").value), qtd=lerPontos($("#ptVenceQtd").value), em=$("#ptVenceEm").value||null;
+  if(!programa) return erro("Escreva o nome do programa.");
+  if(saldo===null || isNaN(saldo)) return erro("Escreva o saldo só com números, sem centavos.");
+  if(qtd!==null && isNaN(qtd)) return erro("A quantidade que vence precisa ser um número inteiro.");
+  if((qtd>0) !== !!em) return erro("Para o aviso funcionar, preencha quantos vencem e o dia. Se não vence, deixe os dois vazios.");
+  if(qtd>saldo) return erro("A quantidade que vence é maior que o saldo.");
+  if((dados.pontos||[]).some(x=>x.id!==ptEd.id && x.de_quem===ptEd.quem && x.programa.toLowerCase()===programa.toLowerCase())) return erro("Esse programa já está registrado. Abra o que já existe.");
+  const agora=new Date().toISOString();
+  const corpo={programa, de_quem:ptEd.quem, saldo, vence_qtd:qtd>0?qtd:null, vence_em:em, obs:$("#ptObs").value.trim()||null, conferido_em:agora, atualizado_em:agora};
+  salvandoPt=true;
+  try{
+    if(ptEd.id) await rest("pontos?id=eq."+ptEd.id,{method:"PATCH",headers:{Prefer:"return=minimal"},body:JSON.stringify(corpo)});
+    else{ corpo.casal_id=await meuCasal(); await rest("pontos",{method:"POST",headers:{Prefer:"return=minimal"},body:JSON.stringify(corpo)}); }
+    fecharSheet("#sheetPontos"); toast("Pontos atualizados."); await carregar(); abrirPontosLista();
+  }catch(e){ erro(e.message); }
+  finally{ salvandoPt=false; }
+};
+$("#ptExcluir").onclick=async()=>{
+  if(!ptEd.id || !armar($("#ptExcluir"),"Toque de novo para excluir")) return;
+  try{ await rest("pontos?id=eq."+ptEd.id,{method:"DELETE",headers:{Prefer:"return=minimal"}});
+    fecharSheet("#sheetPontos"); toast("Programa excluído."); await carregar();
+  }catch(e){ $("#ptMsg").innerHTML='<div class="msg err">'+e.message+'</div>'; }
+};
 
 /* ---------------- portas: listas em folha ---------------- */
 function abrirLista(qual){
@@ -3762,7 +3887,7 @@ $("#btnBackup").onclick = async ()=>{
   b.textContent="montando...";
   try{
     const tabelas=["casal","membro","categoria","cartao","conta_fixa","conta_saldo",
-                   "evento","parcela_futura","pagamento_conta","fatura_conferida"];
+                   "evento","parcela_futura","pagamento_conta","fatura_conferida","pontos"];
     const pacote={gerado_em:new Date().toISOString(), versao_app:VERSAO, projeto:"nosso-financeiro"};
     for(const t of tabelas){
       pacote[t] = await rest(t+"?select=*") || [];

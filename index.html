@@ -378,7 +378,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
     <div class="sechead" id="tetoHead"><h2 class="sec">Quanto ainda dá para gastar</h2><span class="add" id="tetoAbrir">ajustar</span></div>
     <div class="list" id="tetosBarras"></div>
 
-    <div class="sechead" id="grafHead"><h2 class="sec">O que já está comprometido</h2><span class="add" id="grafInfo" style="color:var(--ink3)"></span></div>
+    <div class="sechead" id="grafHead"><h2 class="sec">As contas se pagam?</h2><span class="add" id="grafInfo" style="color:var(--ink3)"></span></div>
     <div class="card full graf" id="grafCompromisso"></div>
 
     <div class="sechead hide" id="fluxoHead"><h2 class="sec">Entrou e saiu, mês a mês</h2><span class="add" style="color:var(--ink3)" id="fluxoLegenda"></span></div>
@@ -761,7 +761,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "73";
+const VERSAO = "74";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -1007,7 +1007,7 @@ async function carregarEventos(){
 async function carregar(){
   const mes = mesRef();
   try{
-    const [membro,cat,contas,parcelas,saldos,eventos,pagos,pagosFut,cartoes,conferidas,historico,pontos,empresas] = await Promise.all([
+    const [membro,cat,contas,parcelas,saldos,eventos,pagos,pagosFut,cartoes,conferidas,historico,pontos,empresas,pagam] = await Promise.all([
       rest("membro?select=user_id,nome,papel,casal_id"),
       rest("categoria?select=id,pai,filho,tipo,frentes,ativo,teto&ativo=is.true&order=pai.asc,filho.asc"),
       rest("conta_fixa?select=id,descricao,valor,dia,frente,cartao,periodicidade,mes_venc,varia,inicio,fim,par_id&ativo=is.true&order=dia.asc"),
@@ -1025,14 +1025,16 @@ async function carregar(){
       /* v71: pontos e milhas; se falhar, o app segue sem o card */
       rest("pontos?select=id,programa,de_quem,saldo,vence_qtd,vence_em,obs,conferido_em&order=saldo.desc").catch(()=>null),
       /* v73: niveis de caixa das duas empresas, calculados no banco */
-      api("/rest/v1/rpc/caixa_das_empresas",{method:"POST",body:"{}"}).catch(()=>null)
+      api("/rest/v1/rpc/caixa_das_empresas",{method:"POST",body:"{}"}).catch(()=>null),
+      /* v74: o que cada mes precisa contra o que costuma entrar */
+      api("/rest/v1/rpc/contas_se_pagam",{method:"POST",body:"{}"}).catch(()=>null)
     ]);
     const meuId = sessao && sessao.user ? sessao.user.id : null;
     eu = (membro||[]).find(m=>m.user_id===meuId) || (membro && membro[0]) || {nome:"",papel:"parceiro"};
     if(eu.casal_id){ casalCache = eu.casal_id; try{ localStorage.setItem(LS_CASAL,eu.casal_id); }catch(e){} }
     const qz=expandirQuinzenais(contas||[], pagos||[]);
     dados={mesCarga:mes,cat,contas:qz.contas,contasBase:qz.base,parcelas,saldos,eventos,pagos,cartoes,
-           pagosFut:chavesAdiantadas(pagosFut||[], qz.base),conferidas:conferidas||[],historico:historico||[],pontos:pontos,empresas:Array.isArray(empresas)?empresas:[],membros:membro||[],cartoesLista:cartoes.map(c=>c.nome)};
+           pagosFut:chavesAdiantadas(pagosFut||[], qz.base),conferidas:conferidas||[],historico:historico||[],pontos:pontos,empresas:Array.isArray(empresas)?empresas:[],pagam:(pagam&&Array.isArray(pagam.meses))?pagam:null,membros:membro||[],cartoesLista:cartoes.map(c=>c.nome)};
     ultimaCarga = Date.now();
     $("#btnSair").textContent = (eu.nome||"") + " · sair";
     montarLentes(); pintar();
@@ -2363,35 +2365,63 @@ $("#tetoAbrir").onclick=()=>abrirLista("tetos");
 
 
 /* ---------------- graficos ---------------- */
-/* Serie unica: o que ja esta contratado para sair em cada um dos proximos 12 meses.
-   Uma cor so, entao nao precisa de legenda; o titulo nomeia a serie. */
-function pintarGrafCompromisso(r){
-  const box=$("#grafCompromisso"); if(!box) return;
-  const linhas=[]; let m=r.mes;
-  for(let i=0;i<12;i++){
-    linhas.push({m, v:(i===0? r.faltaTotal : r.compromissoDoMes(m)), hoje:i===0});
-    m=mesSeguinte(m);
-  }
-  const maior=Math.max(1,...linhas.map(l=>l.v));
-  const media=linhas.reduce((a,l)=>a+l.v,0)/linhas.length;
-  const pior=linhas.slice().sort((a,b)=>b.v-a.v)[0];
-  box.innerHTML = linhas.map(l=>{
-    const pct=Math.max(1.5, l.v/maior*100);
-    return '<div class="gr tap'+(l.hoje?' hoje':'')+'" data-gm="'+l.m+'" data-gh="'+(l.hoje?1:0)+'">'
-      + '<div class="mes">'+(l.hoje?'agora':nomeMes(l.m))+'</div>'
-      + '<div class="trilho"><i style="width:'+pct.toFixed(1)+'%;background:var(--serieSai)"></i>'
-      + '<span class="media" style="left:'+(media/maior*100).toFixed(1)+'%"></span></div>'
-      + '<div class="val">'+brl0(l.v)+'</div></div>';
-  }).join("")
-  + '<div class="nota">A primeira barra, <b style="color:var(--ink2)">agora</b>, é o que <b style="color:var(--ink2)">ainda falta</b> '
-  + 'pagar em '+nomeMes(r.mes)+'. As outras são o mês inteiro: contas fixas, assinaturas e as parcelas de cartão já compradas. '
-  + 'O tracinho cinza é a média dos doze meses, '+brl0(media)+'. '
-  + 'O mês mais pesado é <b style="color:var(--ink2)">'+nomeMes(pior.m)+'</b>, com '+brl0(pior.v)+'.</div>';
-  box.querySelectorAll("[data-gm]").forEach(el=>el.onclick=()=>{
-    abrirCompromisso(el.dataset.gm, el.dataset.gh==="1");
+/* v74: no lugar da lista de compromissos. Cada barra e o que o mes precisa:
+   contas fixas, cartao ja comprado e o gasto de costume. O traco e o que costuma
+   entrar (media de 90 dias). Barra depois do traco: o mes nao se paga. O casal
+   vive do que as empresas deixam, entao na lente dele o traco e essa sobra. */
+function mesesSePagam(){
+  const d=dados.pagam; if(!d) return [];
+  const emp=["consultorio","confeitaria"], soma=x=>+x.fixas + +x.cartao + +x.dia;
+  return d.meses.map(x=>{
+    const f=x.f, fr = lente==="tudo" ? ["casa"].concat(emp) : [lente], fixo=+f.casa.garantido||0;
+    const pega=k=>fr.reduce((a,n)=>a+ +f[n][k],0);
+    const custoEmp=emp.reduce((a,n)=>a+soma(f[n]),0), medEmp=emp.reduce((a,n)=>a+ +d.entra[n],0);
+    const precisa=fr.reduce((a,n)=>a+soma(f[n]),0);
+    const entra = lente==="tudo" ? medEmp+fixo : lente==="casa" ? Math.max(0,medEmp-custoEmp)+fixo : +d.entra[lente];
+    const fraco = lente==="tudo" ? +d.fraco.tudo+fixo : lente==="casa" ? Math.max(0,+d.fraco.tudo-custoEmp)+fixo : +d.fraco[lente];
+    const sobra=entra-precisa;
+    return {m:x.mes, f, fixas:pega("fixas"), cartao:pega("cartao"), dia:pega("dia"), garantido:pega("garantido"), precisa, entra, fraco, sobra,
+      cor: sobra<0 ? "bad" : sobra<precisa*0.1 ? "warn" : "good"};
   });
-  const info=$("#grafInfo");
+}
+const milSinal=v=>(v<0?"\u2212":"+")+String(Math.round(Math.abs(v)/100)/10).replace(".",",")+" mil";
+function pintarGrafCompromisso(r){
+  const box=$("#grafCompromisso"), head=$("#grafHead"), info=$("#grafInfo"); if(!box) return;
+  const l=mesesSePagam();
+  box.classList.toggle("hide",!l.length); if(head) head.classList.toggle("hide",!l.length);
+  if(!l.length) return;
+  const maior=1.04*Math.max(1,...l.map(x=>Math.max(x.precisa,x.entra)));
+  const ruins=l.filter(x=>x.sobra<0), pior=l.slice().sort((a,b)=>a.sobra-b.sobra)[0], fracos=l.filter(x=>x.fraco<x.precisa).length;
+  box.innerHTML = '<div style="font-size:15px;font-weight:600;line-height:1.35;margin-bottom:12px">'
+    + (ruins.length ? "Não se paga"+(ruins.length>1?"m":"")+": "+ruins.map(x=>nomeMes(x.m)).join(", ")
+                    : pior.cor==="warn" ? "Sim, mas "+nomeMes(pior.m)+" fica no limite" : "Sim. O mês mais apertado é "+nomeMes(pior.m))+'</div>'
+    + l.map(x=>'<div class="gr tap" data-gm="'+x.m+'"><div class="mes">'+nomeMes(x.m)+'</div>'
+      + '<div class="trilho" role="img" aria-label="precisa de '+brl0(x.precisa)+', costuma entrar '+brl0(x.entra)+'"><i style="width:'+Math.max(1.5,x.precisa/maior*100).toFixed(1)+'%;background:var(--'+x.cor+')"></i>'
+      + '<span style="position:absolute;top:0;bottom:0;width:2px;background:var(--ink);left:calc('+(x.entra/maior*100).toFixed(1)+'% - 2px)"></span></div>'
+      + '<div class="val" style="color:var(--'+x.cor+')">'+milSinal(x.sobra)+'</div></div>').join("")
+    + '<div class="nota">Barra: o que o mês precisa. Traço: o que '+(lente==="casa"?"as empresas costumam deixar":"costuma entrar")+'. '
+    + (fracos===l.length ? "Num mês fraco, nenhum se paga e a reserva cobre." : fracos ? "Num mês fraco, "+fracos+" dos "+l.length+" não se paga"+(fracos>1?"m":"")+"." : "Mesmo num mês fraco, todos se pagam.")+'</div>';
+  box.querySelectorAll("[data-gm]").forEach(el=>el.onclick=()=>abrirMesSePaga(el.dataset.gm));
   if(info) info.textContent = "toque num mês";
+}
+function abrirMesSePaga(m){
+  const x=mesesSePagam().find(k=>k.m===m); if(!x) return;
+  const lin=(t,v,sub,cor)=>'<div class="row"><div class="mid"><div class="t">'+t+'</div>'+(sub?'<div class="s">'+sub+'</div>':'')+'</div><div class="amt"'+(cor?' style="color:var(--'+cor+')"':'')+'>'+v+'</div></div>';
+  const falta=Math.max(0,x.precisa-x.garantido);
+  $("#slTitulo").textContent=nomeMes(m)+" se paga?"; $("#slAdd").textContent=""; $("#slAdd").onclick=null;
+  $("#slNota").innerHTML=(x.sobra>=0 ? "Sim, se entrar o de costume. Sobram <b>"+brl0(x.sobra)+"</b>." : "Não, com o que costuma entrar. Faltam <b>"+brl0(-x.sobra)+"</b>.")
+    + " Compra grande, como viagem ou equipamento, sai dessa sobra.";
+  $("#slConteudo").innerHTML='<div class="list">'+lin("<b>Precisa entrar</b>",brl0(x.precisa))
+    + lin("Contas fixas e impostos",brl0(x.fixas)) + lin("Cartão, compras já feitas e assinaturas",brl0(x.cartao))
+    + lin("Gastos de costume",brl0(x.dia),"média dos últimos 90 dias") + '</div>'
+    + '<div class="list" style="margin-top:14px">'+lin(lente==="casa"?"As empresas costumam deixar":"Costuma entrar",brl0(x.entra),"média dos últimos 90 dias")
+    + (lente==="casa" ? "" : lin("Já garantido",brl0(x.garantido),"com data para cair neste mês") + lin("<b>Falta vender</b>",brl0(falta))) + '</div>'
+    + (lente==="tudo" ? '<div class="list" style="margin-top:14px">'+["consultorio","confeitaria"].map(n=>{ const c=+x.f[n].fixas + +x.f[n].cartao + +x.f[n].dia, e=+dados.pagam.entra[n];
+          return lin(n==="consultorio"?"Consultório":"Confeitaria",milSinal(e-c),"precisa "+mil(c)+", costuma entrar "+mil(e),e<c?"bad":"good"); }).join("")
+        + (c=>lin("Casa",milSinal(-c),"o casal vive da sobra das empresas"))(+x.f.casa.fixas + +x.f.casa.cartao + +x.f.casa.dia - (+x.f.casa.garantido||0)) + '</div>' : '')
+    + '<div style="height:16px"></div><button class="btn ghost" id="mpContas">Ver as contas deste mês</button>';
+  $("#mpContas").onclick=()=>{ fecharSheet("#sheetLista"); abrirCompromisso(m, m===mesRef()); };
+  abrirSheet("#sheetLista");
 }
 
 /* Abre a composicao de um mes do grafico de compromisso. Refaz a mesma conta
@@ -2680,6 +2710,13 @@ function retiradaTxt(e){
   return e.frente==="consultorio" ? "espere recompor; só se precisar, até "+ate
                                   : "dá para repassar até <b>"+ate+"</b>, para as contas da confeitaria";
 }
+/* Pix ou 1x: o caixa precisa pagar a proxima fatura e continuar no minimo. */
+function compraEmpresa(e){ const alvo=e.minimo+(+e.fatura_valor||0); return {pix:e.caixa>=alvo, alvo}; }
+function retiradaCurta(e){
+  if(e.nivel==="bom") return "pode retirar "+brl0(e.caixa-e.ideal);
+  if(e.nivel==="baixo" || e.caixa-e.minimo<500) return "não retire";
+  return e.frente==="consultorio" ? "retire só se precisar" : "repasse até "+brl0(e.caixa-e.minimo);
+}
 function barraEmpresa(e){
   const cor=e.nivel==="baixo"?"var(--bad)":e.nivel==="meio"?"var(--warn)":"var(--good)";
   const pct=Math.max(1,Math.min(100,e.caixa/e.ideal*100)), marca=Math.min(100,e.minimo/e.ideal*100);
@@ -2693,8 +2730,10 @@ function cardEmpresas(){
   const tit = livre>0 ? "Dá para retirar "+brl(livre) : ruim ? "Segurem as retiradas" : "Acima do mínimo, recompondo";
   return '<div class="card full abre" data-p="empresas"><div class="k">'+(l.length>1?"CAIXA DAS EMPRESAS":"CAIXA D"+(l[0].frente==="consultorio"?"O CONSULTÓRIO":"A CONFEITARIA"))+'</div>'
     + '<div class="v sm '+(ruim?"bad":bom?"good":"warn")+'">'+tit+'</div>'
-    + '<div class="n">'+l.map((e,i)=>'<div style="margin-top:'+(i?14:4)+'px"><b style="color:var(--ink)">'+e.nome+'</b> · tem '+brl(e.caixa)+barraEmpresa(e)
-        + '<div style="margin-top:6px">mínimo '+mil(e.minimo)+' · ideal '+mil(e.ideal)+' · '+retiradaTxt(e)+'</div></div>').join("")+'</div></div>';
+    + '<div class="n">'+l.map((e,i)=>'<div style="margin-top:'+(i?16:6)+'px"><div style="display:flex;justify-content:space-between;gap:10px"><b style="color:var(--ink)">'+e.nome+'</b><span style="color:var(--ink2)">'+brl(e.caixa)+'</span></div>'
+        + barraEmpresa(e)+'<div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px"><span>mínimo '+mil(e.minimo)+'</span><span>ideal '+mil(e.ideal)+'</span></div>'
+        + '<div style="margin-top:4px;color:var(--ink2)">'+retiradaCurta(e)+' · compre '+(compraEmpresa(e).pix?'<b style="color:var(--good)">no Pix</b>':'<b style="color:var(--warn)">em 1x no cartão</b>')+'</div>'
+        + (e.nivel==="baixo" && e.conf>0 ? '<div style="margin-top:2px">confirme '+brl0(e.conf)+' em "Já caiu"</div>' : '')+'</div>').join("")+'</div></div>';
 }
 function alertaEmpresas(){
   /* se o que ja venceu para cair cobre a falta, o aviso e so confirmar no card */
@@ -2720,16 +2759,17 @@ function abrirEmpresas(){
                                           : "meio mês de gastos e impostos, com 20% de folga")
       + lin("Ideal", brl(e.ideal), cons ? "dois meses, porque a receita depende de você atender" : "um mês, com 20% de folga, porque o iFood demora cerca de 30 dias para pagar")
       + (e.faltaIdeal>0 ? lin("Falta para o ideal", brl(e.faltaIdeal)) : "")
+      + (c=>lin("Compras de insumo", c.pix?"Pix":"1x", c.pix ? "o caixa paga a próxima fatura e continua no mínimo; peça desconto" : "sem parcelar; passa para Pix quando o caixa chegar a "+brl0(c.alvo)+", o mínimo mais a próxima fatura"))(compraEmpresa(e))
       + '</div><div class="lbl">Próximos 30 dias, com o que já está lançado</div><div class="list">'
       + lin("Entra", brl(+e.entra30), "sem contar venda nova")
       + lin("Sai em contas", brl(+e.sai30), "fixas e impostos em aberto")
       + (+e.fatura_valor>0 && e.fatura_mes ? lin("Próxima fatura de cartão", brl(+e.fatura_valor), "a parte da "+(cons?"PJ do consultório":"confeitaria")+" na fatura de "+nomeMes(e.fatura_mes)) : "")
-      + '</div><div class="lbl">Como o app calculou um mês</div><div class="list">'
+      + '</div><details style="margin-top:14px"><summary style="cursor:pointer;color:var(--blue);font-size:14px;padding:6px 0">Como o app calculou</summary><div class="list" style="margin-top:8px">'
       + lin("Contas fixas e assinaturas", brl(+e.fixo), "média dos 3 últimos pagamentos de cada uma")
       + lin("Gastos lançados", brl(+e.variavel), "média por mês dos últimos 90 dias, Pix e cartão")
       + lin("Impostos", brl(+e.imposto), cons ? "os mensais mais um terço do trimestral" : "DAS e parcelamento")
       + lin("Um mês da empresa", brl(+e.mes), "não inclui o que vocês retiram", true)
-      + '</div>'; }).join("") : '<div class="empty">Não consegui calcular agora. Feche e abra o app com internet.</div>';
+      + '</div></details>'; }).join("") : '<div class="empty">Não consegui calcular agora. Feche e abra o app com internet.</div>';
   abrirSheet("#sheetLista");
 }
 

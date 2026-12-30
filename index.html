@@ -761,7 +761,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "71";
+const VERSAO = "72";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -2181,7 +2181,7 @@ function pintar(){
     <div class="card full abre alerta" data-p="classificar">
       <div class="k">PARA CLASSIFICAR</div>
       <div class="v">${pendCl.length} compra${pendCl.length>1?"s":""} · ${brl(pendCl.reduce((a,x)=>a+x.total,0))}</div>
-      <div class="n">entraram sozinhas pelo cartão · toque e diga o que foi</div></div>` : ""}
+      <div class="n">entraram sozinhas · toque e diga o que foi</div></div>` : ""}
     ${alertaPontos()}
     ${alertas.length ? alertas.map(a=>`
     <div class="card full abre alerta" data-p="${a.p}">
@@ -2750,15 +2750,15 @@ function abrirLista(qual){
   if(qual==="classificar"){
     const pend=filaClassificar();
     $("#slTitulo").textContent="Para classificar";
-    $("#slNota").innerHTML="Estas compras entraram sozinhas quando o cartão foi usado pelo iPhone. "
-      + "Toque em cada uma, escolha a frente e a categoria e salve. Se foi parcelada, diga em quantas vezes: o banco só avisa o total. "
+    $("#slNota").innerHTML="Estes gastos entraram sozinhos, pelo aviso do cartão ou pelo extrato do banco. "
+      + "Conta fixa e fatura o app já reconhece e marca como paga; aqui fica só o que ele não conhece. Toque em cada um, escolha a frente e a categoria e salve. Se foi parcelada, diga em quantas vezes: o banco só avisa o total. "
       + "<b>Da próxima vez que a mesma loja aparecer, o app já classifica sozinho.</b> "
       + "Se a compra foi recusada ou não aconteceu, abra e exclua.";
     $("#slConteudo").innerHTML = pend.length
       ? '<div class="list">'+pend.map(x=>{ const e=x.ev;
           return '<div class="row tap" data-ev="'+e.id+'"><div class="mid">'
           + '<div class="t">'+(e.estabelecimento||semSufixo(e.descricao)||"Compra no cartão")+'</div>'
-          + '<div class="s">'+rotuloDia(e.data)+' · '+(e.cartao||"cartão")
+          + '<div class="s">'+rotuloDia(e.data)+' · '+(e.cartao||({pix:"Pix",debito:"débito em conta",boleto:"boleto",transferencia:"transferência"})[e.forma]||"cartão")
           + (x.n>1 ? ' · <b>'+x.n+'x de '+brl(x.parcela)+'</b>' : '')+'</div></div>'
           + '<div class="amt">'+brl(x.total)+'</div></div>'; }).join("")+'</div>'
       : '<div class="msg ok">Nada para classificar.</div>';

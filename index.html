@@ -761,7 +761,7 @@ select.inp{appearance:none;-webkit-appearance:none;background-image:linear-gradi
    A chave abaixo e publica de proposito: ela sozinha nao le nada.
    Quem decide o que cada pessoa enxerga e o proprio banco (RLS).
    ============================================================ */
-const VERSAO = "72";
+const VERSAO = "73";
 const SB  = "https://oihyhyyhessqnpkknhsi.supabase.co";
 const KEY = "sb_publishable_T7LERNVYS8mAK0tOlWfl5A_4-yCUjie";
 const LS_SESS = "nf.sessao", LS_FILA = "nf.fila", LS_CASAL = "nf.casal", LS_REJ = "nf.recusados", LS_FRENTE = "nf.frenteLanc", LS_CONTA_PG = "nf.contaPagamento";
@@ -1007,7 +1007,7 @@ async function carregarEventos(){
 async function carregar(){
   const mes = mesRef();
   try{
-    const [membro,cat,contas,parcelas,saldos,eventos,pagos,pagosFut,cartoes,conferidas,historico,pontos] = await Promise.all([
+    const [membro,cat,contas,parcelas,saldos,eventos,pagos,pagosFut,cartoes,conferidas,historico,pontos,empresas] = await Promise.all([
       rest("membro?select=user_id,nome,papel,casal_id"),
       rest("categoria?select=id,pai,filho,tipo,frentes,ativo,teto&ativo=is.true&order=pai.asc,filho.asc"),
       rest("conta_fixa?select=id,descricao,valor,dia,frente,cartao,periodicidade,mes_venc,varia,inicio,fim,par_id&ativo=is.true&order=dia.asc"),
@@ -1023,14 +1023,16 @@ async function carregar(){
          falhar, o app segue sem ele */
       rest("receita_historico?select=frente,mes,tipo,canal,valor,bruto,vale,fonte&order=mes.asc").catch(()=>[]),
       /* v71: pontos e milhas; se falhar, o app segue sem o card */
-      rest("pontos?select=id,programa,de_quem,saldo,vence_qtd,vence_em,obs,conferido_em&order=saldo.desc").catch(()=>null)
+      rest("pontos?select=id,programa,de_quem,saldo,vence_qtd,vence_em,obs,conferido_em&order=saldo.desc").catch(()=>null),
+      /* v73: niveis de caixa das duas empresas, calculados no banco */
+      api("/rest/v1/rpc/caixa_das_empresas",{method:"POST",body:"{}"}).catch(()=>null)
     ]);
     const meuId = sessao && sessao.user ? sessao.user.id : null;
     eu = (membro||[]).find(m=>m.user_id===meuId) || (membro && membro[0]) || {nome:"",papel:"parceiro"};
     if(eu.casal_id){ casalCache = eu.casal_id; try{ localStorage.setItem(LS_CASAL,eu.casal_id); }catch(e){} }
     const qz=expandirQuinzenais(contas||[], pagos||[]);
     dados={mesCarga:mes,cat,contas:qz.contas,contasBase:qz.base,parcelas,saldos,eventos,pagos,cartoes,
-           pagosFut:chavesAdiantadas(pagosFut||[], qz.base),conferidas:conferidas||[],historico:historico||[],pontos:pontos,membros:membro||[],cartoesLista:cartoes.map(c=>c.nome)};
+           pagosFut:chavesAdiantadas(pagosFut||[], qz.base),conferidas:conferidas||[],historico:historico||[],pontos:pontos,empresas:Array.isArray(empresas)?empresas:[],membros:membro||[],cartoesLista:cartoes.map(c=>c.nome)};
     ultimaCarga = Date.now();
     $("#btnSair").textContent = (eu.nome||"") + " · sair";
     montarLentes(); pintar();
@@ -2182,6 +2184,7 @@ function pintar(){
       <div class="k">PARA CLASSIFICAR</div>
       <div class="v">${pendCl.length} compra${pendCl.length>1?"s":""} · ${brl(pendCl.reduce((a,x)=>a+x.total,0))}</div>
       <div class="n">entraram sozinhas · toque e diga o que foi</div></div>` : ""}
+    ${alertaEmpresas()}
     ${alertaPontos()}
     ${alertas.length ? alertas.map(a=>`
     <div class="card full abre alerta" data-p="${a.p}">
@@ -2222,6 +2225,7 @@ function pintar(){
           at.length ? " \u00b7 <b style='color:var(--bad)'>"+at.length+" j\u00e1 venceu sem marcar</b>" : ""} \u00b7 calend\u00e1rio, semanas e tipos</div></div>`;
     })()}
 
+    ${cardEmpresas()}
     <div class="card full abre" data-p="folego"><div class="k">CAIXA AGUENTA</div>
       <div class="v sm ${(fx.semCaixa||(lente!=="casa"&&lente!=="tudo"&&(reservasCaixa()[lente]||0)>0))?"":fx.meses>=6?"good":fx.meses>=3?"warn":"bad"}">${
         (fx.semCaixa||(lente!=="casa"&&lente!=="tudo"&&(reservasCaixa()[lente]||0)>0)) ? "\u2014"
@@ -2289,7 +2293,7 @@ function pintar(){
   $("#cards").querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{
     const p=b.dataset.p;
     try{
-      if(p==="cartoes") abrirCartoes(null); else if(p==="apagar") abrirAPagar(); else if(p==="pontos") abrirPontosLista(); else abrirLista(p);
+      if(p==="cartoes") abrirCartoes(null); else if(p==="apagar") abrirAPagar(); else if(p==="pontos") abrirPontosLista(); else if(p==="empresas") abrirEmpresas(); else abrirLista(p);
     }catch(e){ toast("Não consegui abrir: "+e.message, true); }
   });
   $("#selo").textContent = selo();
@@ -2643,6 +2647,90 @@ function pintarExtrato(){
   });
   var vm=$("#verMais");
   if(vm) vm.onclick=function(){ extratoTudo=true; pintarExtrato(); };
+}
+
+/* ---------------- v73: caixa saudavel das empresas ----------------
+   Os niveis vem do banco (caixa_das_empresas) e se refazem a cada abertura com
+   as contas fixas, os gastos dos ultimos 90 dias e os impostos a vencer. O saldo
+   e o que esta na tela agora, entao mudar um saldo muda a resposta na hora.
+   Consultorio: minimo 1 mes, ideal 2 meses, porque a receita depende do Henrique.
+   Confeitaria: minimo meio mes, ideal 1 mes, com folga pelo prazo do iFood. */
+function empresasVisiveis(){
+  if(lente==="casa") return [];
+  return (dados.empresas||[]).filter(e=>lente==="tudo" || lente===e.frente).map(e=>{
+    const caixa=+(dados.saldos||[]).filter(s=>s.frente===e.frente && s.tipo!=="a_receber").reduce((a,s)=>a+ +s.valor,0).toFixed(2);
+    const conf=(dados.eventos||[]).filter(x=>x.frente===e.frente && aConfirmar(x));
+    const minimo=+e.minimo, ideal=+e.ideal;
+    return Object.assign({}, e, {caixa, minimo, ideal, conf:+conf.reduce((a,x)=>a+ +x.valor,0).toFixed(2), nConf:conf.length,
+      nome: e.frente==="consultorio" ? "Consultório" : "Confeitaria",
+      falta:+Math.max(0,minimo-caixa).toFixed(2), faltaIdeal:+Math.max(0,ideal-caixa).toFixed(2),
+      nivel: caixa<minimo ? "baixo" : caixa<ideal ? "meio" : "bom"});
+  });
+}
+const mil=v=>{ const x=Math.round(v/100)/10; return "R$ "+String(x).replace(".",",")+" mil"; };
+/* A resposta em uma frase. No consultorio so sai o que passa do ideal; entre o
+   minimo e o ideal ha um limite, para usar so se precisar. Na confeitaria o que
+   passa do minimo volta para o casal para pagar as contas dela. */
+function retiradaTxt(e){
+  if(e.nivel==="baixo") return "não retire agora, faltam "+brl(e.falta)+" para o mínimo"
+    + (e.conf>0 ? "; com "+brl(e.conf)+" a confirmar em \"Já caiu\", fica com "+brl(e.caixa+e.conf) : "");
+  if(e.nivel==="bom") return "dá para retirar <b>"+brl(e.caixa-e.ideal)+"</b>";
+  if(e.caixa-e.minimo<500) return "não retire agora, está no limite do mínimo";
+  const ate=brl(e.caixa-e.minimo);
+  return e.frente==="consultorio" ? "espere recompor; só se precisar, até "+ate
+                                  : "dá para repassar até <b>"+ate+"</b>, para as contas da confeitaria";
+}
+function barraEmpresa(e){
+  const cor=e.nivel==="baixo"?"var(--bad)":e.nivel==="meio"?"var(--warn)":"var(--good)";
+  const pct=Math.max(1,Math.min(100,e.caixa/e.ideal*100)), marca=Math.min(100,e.minimo/e.ideal*100);
+  return '<div class="barra" role="img" aria-label="'+e.nome+": "+brl(e.caixa)+" de "+brl(e.ideal)+'"><i style="width:'+pct+'%;background:'+cor+'"></i>'
+    + '<span style="position:absolute;top:0;bottom:0;left:'+marca+'%;width:2px;background:var(--ink)"></span></div>';
+}
+function cardEmpresas(){
+  const l=empresasVisiveis(); if(!l.length) return "";
+  const ruim=l.some(e=>e.nivel==="baixo"), bom=l.every(e=>e.nivel==="bom");
+  const livre=l.filter(e=>e.nivel==="bom").reduce((a,e)=>a+e.caixa-e.ideal,0);
+  const tit = livre>0 ? "Dá para retirar "+brl(livre) : ruim ? "Segurem as retiradas" : "Acima do mínimo, recompondo";
+  return '<div class="card full abre" data-p="empresas"><div class="k">'+(l.length>1?"CAIXA DAS EMPRESAS":"CAIXA D"+(l[0].frente==="consultorio"?"O CONSULTÓRIO":"A CONFEITARIA"))+'</div>'
+    + '<div class="v sm '+(ruim?"bad":bom?"good":"warn")+'">'+tit+'</div>'
+    + '<div class="n">'+l.map((e,i)=>'<div style="margin-top:'+(i?14:4)+'px"><b style="color:var(--ink)">'+e.nome+'</b> · tem '+brl(e.caixa)+barraEmpresa(e)
+        + '<div style="margin-top:6px">mínimo '+mil(e.minimo)+' · ideal '+mil(e.ideal)+' · '+retiradaTxt(e)+'</div></div>').join("")+'</div></div>';
+}
+function alertaEmpresas(){
+  /* se o que ja venceu para cair cobre a falta, o aviso e so confirmar no card */
+  return empresasVisiveis().filter(e=>e.nivel==="baixo" && e.caixa+e.conf<e.minimo).map(e=>
+    '<div class="card full abre alerta" data-p="empresas"><div class="k">CAIXA ABAIXO DO MÍNIMO</div><div class="v">'+e.nome+': faltam '+brl(e.falta)+'</div>'
+    + '<div class="n">tem '+brl(e.caixa)+', o mínimo é '+mil(e.minimo)+' · não retire até recompor'
+    + (e.conf>0 ? ' · '+brl(e.conf)+' já deviam ter caído, confirme em "Já caiu"' : '')+'</div></div>').join("");
+}
+function abrirEmpresas(){
+  const l=empresasVisiveis();
+  $("#slTitulo").textContent=l.length>1?"Caixa das empresas":l.length?"Caixa d"+(l[0].frente==="consultorio"?"o consultório":"a confeitaria"):"Caixa das empresas";
+  $("#slAdd").textContent=""; $("#slAdd").onclick=null;
+  $("#slNota").innerHTML="Quanto deixar na conta de cada empresa. O app refaz a conta sozinho com as contas fixas, os gastos dos últimos 90 dias e os impostos a vencer. O traço na barra é o mínimo.";
+  const lin=(t,v,sub,forte)=>'<div class="row"><div class="mid"><div class="t"'+(forte?' style="font-weight:600"':'')+'>'+t+'</div>'+(sub?'<div class="s" style="-webkit-line-clamp:4">'+sub+'</div>':'')+'</div><div class="amt">'+v+'</div></div>';
+  $("#slConteudo").innerHTML = l.length ? l.map(e=>{
+    const cons=e.frente==="consultorio", pesado = +e.imposto_vence > +e.imposto*1.3 && e.minimo > +e.mes*1.15;
+    return '<div class="sechead" style="margin:18px 0 8px"><h2 class="sec">'+e.nome+'</h2></div>'+barraEmpresa(e)
+      + '<div class="msg info" style="margin:12px 0"><b>'+(e.nivel==="baixo"?"Abaixo do mínimo":e.nivel==="meio"?"Entre o mínimo e o ideal":"No nível ideal")+'</b>: '+retiradaTxt(e)+'.'
+      + (e.nivel==="baixo" && e.conf>0 ? ' O "Já caiu" fica dentro de Dinheiro em caixa.' : '')+'</div>'
+      + '<div class="list">'
+      + lin("Tem em conta hoje", brl(e.caixa), "", true)
+      + lin("Mínimo", brl(e.minimo), cons ? (pesado ? "um mês funcionando, mais "+brl(+e.imposto_vence)+" de imposto que vence até "+dataCurta(e.imposto_ate)+"; depois de pago, o mínimo baixa" : "um mês de gastos e impostos, com 10% de folga")
+                                          : "meio mês de gastos e impostos, com 20% de folga")
+      + lin("Ideal", brl(e.ideal), cons ? "dois meses, porque a receita depende de você atender" : "um mês, com 20% de folga, porque o iFood demora cerca de 30 dias para pagar")
+      + (e.faltaIdeal>0 ? lin("Falta para o ideal", brl(e.faltaIdeal)) : "")
+      + '</div><div class="lbl">Próximos 30 dias, com o que já está lançado</div><div class="list">'
+      + lin("Entra", brl(+e.entra30), "sem contar venda nova")
+      + lin("Sai em contas", brl(+e.sai30), "fixas e impostos em aberto")
+      + (+e.fatura_valor>0 && e.fatura_mes ? lin("Próxima fatura de cartão", brl(+e.fatura_valor), "a parte da "+(cons?"PJ do consultório":"confeitaria")+" na fatura de "+nomeMes(e.fatura_mes)) : "")
+      + '</div><div class="lbl">Como o app calculou um mês</div><div class="list">'
+      + lin("Contas fixas e assinaturas", brl(+e.fixo), "média dos 3 últimos pagamentos de cada uma")
+      + lin("Gastos lançados", brl(+e.variavel), "média por mês dos últimos 90 dias, Pix e cartão")
+      + lin("Impostos", brl(+e.imposto), cons ? "os mensais mais um terço do trimestral" : "DAS e parcelamento")
+      + lin("Um mês da empresa", brl(+e.mes), "não inclui o que vocês retiram", true)
+      + '</div>'; }).join("") : '<div class="empty">Não consegui calcular agora. Feche e abra o app com internet.</div>';
+  abrirSheet("#sheetLista");
 }
 
 /* ---------------- v71: pontos e milhas ----------------
